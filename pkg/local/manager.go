@@ -1,6 +1,6 @@
 // Package local serves wingman-engine checkpoints on demand, like Ollama or
-// LM Studio: every configured model is listed, the first request loads it,
-// and it is released again after a period without traffic.
+// LM Studio. Language models can stay loaded between requests. Image
+// generators hold a slot only while processing requests.
 package local
 
 import (
@@ -30,9 +30,10 @@ const (
 )
 
 var (
-	ErrBusy    = errors.New("model is serving requests")
-	ErrRemoved = errors.New("model was removed")
-	ErrUnknown = errors.New("unknown model")
+	ErrBusy      = errors.New("model is serving requests")
+	ErrRemoved   = errors.New("model was removed")
+	ErrUnknown   = errors.New("unknown model")
+	ErrNoPreload = errors.New("image models only load during generation")
 )
 
 // Engine is the part of *engine.Engine the manager uses.
@@ -46,9 +47,11 @@ type Engine interface {
 type Opener func(dir string, opts engine.Options) (Engine, error)
 
 type Config struct {
-	Model   string
-	Path    string
-	Options engine.Options
+	Model           string
+	Path            string
+	Options         engine.Options
+	Vision          bool
+	ImageGeneration bool
 
 	// IdleTimeout unloads the model after this long without requests;
 	// zero keeps it loaded.
@@ -161,7 +164,11 @@ func (m *Manager) Sync(maxLoaded int, configs []Config) {
 			continue
 		}
 
-		next[cfg.Model] = &Model{m: m, cfg: cfg, state: StateUnloaded}
+		lm := &Model{m: m, cfg: cfg, state: StateUnloaded}
+		if cfg.ImageGeneration {
+			lm.renderer = enginelocal.NewRenderer(cfg.Path, cfg.Options.Backend, cfg.Options.Bits)
+		}
+		next[cfg.Model] = lm
 	}
 
 	for id, cur := range m.models {
@@ -178,7 +185,7 @@ func (m *Manager) Sync(maxLoaded int, configs []Config) {
 }
 
 func sameEngine(a, b Config) bool {
-	return a.Path == b.Path && a.Options == b.Options
+	return a.Path == b.Path && a.Options == b.Options && a.ImageGeneration == b.ImageGeneration && a.Vision == b.Vision
 }
 
 // retireLocked releases a removed model as soon as nothing uses it.
@@ -194,7 +201,7 @@ func (m *Manager) retireLocked(lm *Model) {
 	}
 }
 
-// Model returns the completer for a configured model.
+// Model returns a configured model.
 func (m *Manager) Model(id string) (*Model, bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -219,11 +226,14 @@ func (m *Manager) Load(id string) error {
 	if !ok {
 		return ErrUnknown
 	}
+	if lm.renderer != nil {
+		return ErrNoPreload
+	}
 
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
 		defer cancel()
-		if _, err := lm.acquire(ctx); err != nil {
+		if err := lm.acquire(ctx); err != nil {
 			slog.Warn("load failed", "model", id, "error", err)
 			return
 		}
@@ -441,11 +451,12 @@ type loadAttempt struct {
 	err  error
 }
 
-// Model is a configured local checkpoint. It implements provider.Completer
-// and loads its engine on first use.
+// Model is a configured local checkpoint, registered as either a completer
+// or a renderer. Both share the same resident model limit.
 type Model struct {
-	m   *Manager
-	cfg Config
+	m        *Manager
+	cfg      Config
+	renderer provider.Renderer
 
 	state    State
 	err      error
@@ -460,6 +471,7 @@ type Model struct {
 }
 
 var _ provider.Completer = (*Model)(nil)
+var _ provider.Renderer = (*Model)(nil)
 
 func (lm *Model) ID() string {
 	return lm.cfg.Model
@@ -467,14 +479,17 @@ func (lm *Model) ID() string {
 
 func (lm *Model) Complete(ctx context.Context, messages []provider.Message, options *provider.CompleteOptions) iter.Seq2[*provider.Completion, error] {
 	return func(yield func(*provider.Completion, error) bool) {
-		e, err := lm.acquire(ctx)
-		if err != nil {
+		if lm.renderer != nil {
+			yield(nil, errors.New("image models require an image generation request"))
+			return
+		}
+		if err := lm.acquire(ctx); err != nil {
 			yield(nil, err)
 			return
 		}
 		defer lm.release()
 
-		c := &enginelocal.Completer{Model: lm.cfg.Model, Engine: e}
+		c := &enginelocal.Completer{Model: lm.cfg.Model, Engine: lm.engine}
 
 		for completion, err := range c.Complete(ctx, messages, options) {
 			if !yield(completion, err) {
@@ -484,9 +499,20 @@ func (lm *Model) Complete(ctx context.Context, messages []provider.Message, opti
 	}
 }
 
-// acquire returns the loaded engine, loading it (and evicting an idle model
-// if the resident limit is reached) as needed.
-func (lm *Model) acquire(ctx context.Context) (Engine, error) {
+func (lm *Model) Render(ctx context.Context, prompt string, opts *provider.RenderOptions) (*provider.Rendering, error) {
+	if lm.renderer == nil {
+		return nil, errors.New("model does not generate images")
+	}
+	if err := lm.acquire(ctx); err != nil {
+		return nil, err
+	}
+	defer lm.release()
+	return lm.renderer.Render(ctx, prompt, opts)
+}
+
+// acquire reserves a resident slot and loads the engine if needed. It
+// cannot be unloaded while a request holds a reference.
+func (lm *Model) acquire(ctx context.Context) error {
 	m := lm.m
 
 	m.mu.Lock()
@@ -496,7 +522,10 @@ func (lm *Model) acquire(ctx context.Context) (Engine, error) {
 
 	for {
 		if lm.removed {
-			return nil, ErrRemoved
+			return ErrRemoved
+		}
+		if err := ctx.Err(); err != nil {
+			return err
 		}
 
 		switch lm.state {
@@ -504,15 +533,15 @@ func (lm *Model) acquire(ctx context.Context) (Engine, error) {
 			lm.refs++
 			lm.lastUsed = m.now()
 			m.notifyLocked()
-			return lm.engine, nil
+			return nil
 
 		case StateLoading:
 			waited = lm.attempt
 			if err := m.waitLocked(ctx, waited.done); err != nil {
-				return nil, err
+				return err
 			}
 			if waited.err != nil {
-				return nil, waited.err
+				return waited.err
 			}
 			continue
 
@@ -520,7 +549,7 @@ func (lm *Model) acquire(ctx context.Context) (Engine, error) {
 			// The request that triggered the failed load reports its error;
 			// later requests try again.
 			if waited != nil {
-				return nil, lm.err
+				return lm.err
 			}
 			fallthrough
 
@@ -531,15 +560,24 @@ func (lm *Model) acquire(ctx context.Context) (Engine, error) {
 					m.unloadLocked(victim)
 				}
 				if err := m.waitLocked(ctx, m.changed); err != nil {
-					return nil, err
+					return err
 				}
 				continue
+			}
+			if lm.renderer != nil {
+				// The renderer serializes requests and opens its own weights
+				// for each call. There is no text engine to preload or cache.
+				lm.state, lm.refs = StateReady, 1
+				lm.loadedAt = m.now()
+				lm.lastUsed = lm.loadedAt
+				m.notifyLocked()
+				return nil
 			}
 			waited = m.loadLocked(lm)
 
 		case StateUnloading:
 			if err := m.waitLocked(ctx, m.changed); err != nil {
-				return nil, err
+				return err
 			}
 		}
 	}
@@ -567,7 +605,7 @@ func (lm *Model) release() {
 	lm.refs--
 	lm.lastUsed = m.now()
 
-	if lm.refs == 0 && lm.removed && lm.state == StateReady {
+	if lm.refs == 0 && (lm.removed || lm.renderer != nil) && lm.state == StateReady {
 		m.unloadLocked(lm)
 		return
 	}

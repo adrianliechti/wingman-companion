@@ -6,6 +6,7 @@ import {
   providerNames,
   type Discovered,
   type DiscoveredList,
+  type GatewayModel,
   type Info,
   type LocalOptions,
   type ModelState,
@@ -239,9 +240,13 @@ function Empty({ children }: { children: ReactNode }) {
   return <div className="px-4 py-5 text-center text-xs text-fg-dim">{children}</div>;
 }
 
-function summary(l: LocalOptions, found?: Discovered, info?: Info) {
-  const parts = [architectureName(l.architecture)];
-  if (found?.contexts.length) {
+function summary(l: LocalOptions, found?: Discovered, info?: Info, served?: GatewayModel) {
+  const parts = [architectureName(found?.architecture ?? l.architecture)];
+  if (found?.image_generation || served?.type === 'renderer') {
+    return [...parts, 'Image generation', l.bits ? `${l.bits}-bit` : 'Original weights'].join(' · ');
+  }
+  if (found?.vision || served?.vision) parts.push('Vision');
+  if (found?.contexts?.length) {
     const context = effectiveContext(found, l, info?.memory.budget);
     parts.push(`${formatContext(context)} context`, formatBytes(estimateMemory(found, l, context)));
   }
@@ -354,6 +359,7 @@ function LocalModels({
         {rows.map((row) => {
           const p = row.provider;
           const found = row.found;
+          const served = live.status?.models?.find((m) => m.id === row.model);
 
           switch (row.kind) {
             case 'unsupported':
@@ -395,7 +401,7 @@ function LocalModels({
                   key={row.key}
                   badge={badge(row.model, p!.disabled)}
                   title={row.model}
-                  subtitle={p!.disabled ? 'Off' : p!.local ? summary(p!.local, found, info) : ''}
+                  subtitle={p!.disabled ? 'Off' : p!.local ? summary(p!.local, found, info, served) : ''}
                   dimmed={p!.disabled}
                   onOpen={() =>
                     onOpen({ kind: 'local', provider: p, reset: row.kind === 'custom' ? 'Reset to defaults' : 'Remove' })

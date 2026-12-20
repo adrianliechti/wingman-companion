@@ -15,9 +15,11 @@ import (
 type Inspection struct {
 	Path string `json:"path"`
 
-	Supported    bool   `json:"supported"`
-	Reason       string `json:"reason,omitempty"`
-	Architecture string `json:"architecture,omitempty"`
+	Supported       bool   `json:"supported"`
+	Reason          string `json:"reason,omitempty"`
+	Architecture    string `json:"architecture,omitempty"`
+	Vision          bool   `json:"vision,omitempty"`
+	ImageGeneration bool   `json:"image_generation,omitempty"`
 
 	// SuggestedModel is a model ID derived from the folder name.
 	SuggestedModel string `json:"suggested_model"`
@@ -57,8 +59,8 @@ func Inspect(dir string) (*Inspection, error) {
 		return nil, errors.New("expected a folder")
 	}
 
-	if !exists(filepath.Join(dir, "config.json")) && !exists(filepath.Join(dir, "params.json")) {
-		return nil, errors.New("no config.json found: choose a Hugging Face model folder")
+	if !exists(filepath.Join(dir, "config.json")) && !exists(filepath.Join(dir, "params.json")) && !exists(filepath.Join(dir, "model_index.json")) {
+		return nil, errors.New("no model configuration found: choose a Hugging Face model folder")
 	}
 
 	report, err := engine.Inspect(dir)
@@ -67,12 +69,14 @@ func Inspect(dir string) (*Inspection, error) {
 	}
 
 	i := &Inspection{
-		Path:           dir,
-		Supported:      report.Supported,
-		Reason:         report.Reason,
-		Architecture:   report.Architecture,
-		SuggestedModel: SuggestModelID(filepath.Base(dir)),
-		ContextLimit:   report.ContextLimit,
+		Path:            dir,
+		Supported:       report.Supported,
+		Reason:          report.Reason,
+		Architecture:    report.Architecture,
+		Vision:          report.Image,
+		ImageGeneration: report.ImageGeneration,
+		SuggestedModel:  SuggestModelID(filepath.Base(dir)),
+		ContextLimit:    report.ContextLimit,
 		WeightBytes: map[int]int64{
 			// Source precision keeps an on-disk embedding table out of memory.
 			0: report.SourceBytes - report.DiskEmbeddingBytes,
@@ -84,6 +88,14 @@ func Inspect(dir string) (*Inspection, error) {
 			8:  report.KVBytesAt4096Int8,
 			4:  report.KVBytesAt4096Int4,
 		}, report.KVBytesPerToken, windowedShare(dir)),
+	}
+
+	if report.ImageGeneration {
+		// Only the GPU can pack diffusion weights. The engine reports the
+		// size on disk, not a resident memory estimate for this pipeline.
+		i.Bits = []int{0, 8, 4}
+		i.Contexts = []ContextSize{}
+		return i, nil
 	}
 
 	switch report.Architecture {

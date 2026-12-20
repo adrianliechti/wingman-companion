@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -27,6 +28,7 @@ type Model struct {
 	Type     string `json:"type"`
 	Provider string `json:"provider"`
 	Kind     string `json:"kind"` // local or remote
+	Vision   bool   `json:"vision,omitempty"`
 }
 
 type Status struct {
@@ -93,8 +95,19 @@ func (g *Gateway) notifyLocked() {
 // Apply reconfigures the gateway. On error the previous configuration keeps
 // serving.
 func (g *Gateway) Apply(s settings.Settings) error {
+	return g.ApplyWithDiscovered(s, nil)
+}
+
+// ApplyWithDiscovered includes the models and capabilities from the last scan.
+func (g *Gateway) ApplyWithDiscovered(s settings.Settings, found []local.Found) error {
 	g.mu.Lock()
 	defer g.mu.Unlock()
+
+	s = local.WithDiscovered(s, found)
+	inspections := make(map[string]*local.Inspection, len(found))
+	for i := range found {
+		inspections[found[i].Path] = &found[i].Inspection
+	}
 
 	cfg, err := parseConfig(s)
 	if err != nil {
@@ -114,9 +127,17 @@ func (g *Gateway) Apply(s settings.Settings) error {
 
 		if p.Type == settings.TypeLocal && p.Local != nil {
 			l := *p.Local
+			// Use the scanner's report even for renamed models. Only folders
+			// outside the models directory need a separate inspection.
+			report := inspections[filepath.Clean(l.Path)]
+			if report == nil {
+				report, _ = local.Inspect(l.Path)
+			}
 			locals = append(locals, local.Config{
-				Model: l.Model,
-				Path:  l.Path,
+				Model:           l.Model,
+				Path:            l.Path,
+				Vision:          report != nil && report.Vision,
+				ImageGeneration: report != nil && report.ImageGeneration,
 				Options: engine.Options{
 					Backend:    l.Backend,
 					Bits:       l.Bits,
@@ -138,9 +159,14 @@ func (g *Gateway) Apply(s settings.Settings) error {
 				t = config.ModelTypeCompleter
 			}
 
-			if t == config.ModelTypeCompleter {
+			switch t {
+			case config.ModelTypeCompleter:
 				if c, err := cfg.Completer(id); err == nil {
 					cfg.RegisterCompleter(id, g.hub.Completer(id, p.Label(), c))
+				}
+			case config.ModelTypeRenderer:
+				if r, err := cfg.Renderer(id); err == nil {
+					cfg.RegisterRenderer(id, g.hub.Renderer(id, p.Label(), r))
 				}
 			}
 
@@ -155,8 +181,14 @@ func (g *Gateway) Apply(s settings.Settings) error {
 		if !ok {
 			continue
 		}
-		cfg.RegisterCompleter(l.Model, g.hub.Completer(l.Model, "Local", m))
-		models = append(models, Model{ID: l.Model, Type: string(config.ModelTypeCompleter), Provider: "Local", Kind: "local"})
+		t := config.ModelTypeCompleter
+		if l.ImageGeneration {
+			t = config.ModelTypeRenderer
+			cfg.RegisterRenderer(l.Model, g.hub.Renderer(l.Model, "Local", m))
+		} else {
+			cfg.RegisterCompleter(l.Model, g.hub.Completer(l.Model, "Local", m))
+		}
+		models = append(models, Model{ID: l.Model, Type: string(t), Provider: "Local", Kind: "local", Vision: l.Vision})
 	}
 
 	srv, err := server.New(cfg)

@@ -95,3 +95,34 @@ func TestScannerFindsModelFolders(t *testing.T) {
 		t.Fatalf("rescan: %+v", again)
 	}
 }
+
+func TestScannerRechecksDiffusersComponents(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, "Painting")
+	if err := os.MkdirAll(filepath.Join(dir, "transformer"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "model_index.json"), []byte(`{"_class_name":"QwenImage21Pipeline"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	s := NewScanner(root)
+	got := s.Scan()
+	if len(got) != 1 || got[0].Supported || got[0].Error == "" {
+		t.Fatalf("expected an incomplete diffusion snapshot: %+v", got)
+	}
+	before := s.cache[dir].sig
+	if err := os.WriteFile(filepath.Join(dir, "transformer", "config.json"), []byte("{}"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	s.Scan()
+	if s.cache[dir].sig == before {
+		t.Fatal("component added under model_index.json did not invalidate the cached inspection")
+	}
+
+	f := found("Painting", true)
+	f.ImageGeneration = true
+	f.Architecture = "QwenImage21Pipeline"
+	if l := DefaultLocal(f); l.Bits != 0 || l.IdleTimeout != 0 || l.Context != 0 {
+		t.Fatalf("expected original weights and no text cache: %+v", l)
+	}
+}

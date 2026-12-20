@@ -50,6 +50,7 @@ export const architectures: Record<string, string> = {
   muse_glimmer: 'Muse Glimmer',
   mistral5_nano: 'Mistral 5 Nano',
   inkling2_loop: 'Inkling 2',
+  QwenImage21Pipeline: 'Qwen-Image 2.1',
 };
 
 export function architectureName(architecture?: string): string {

@@ -1,33 +1,45 @@
-import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { chat } from '@tanstack/ai';
 import { openaiCompatibleText } from '@tanstack/ai-openai/compatible';
 import { stream, useChat, type UIMessage } from '@tanstack/ai-react';
-import { ArrowUp, ChevronRight, MessageSquare, Square, SquarePen } from 'lucide-react';
-import { api } from '../api';
-import { Select } from '../components/ui';
-import { useLive } from '../live';
+import { ChevronRight, Download, ImagePlus, MessageSquare, SquarePen } from 'lucide-react';
+import { api, type GatewayModel, type View } from '../api';
+import { ChatComposer } from '../components/ChatComposer';
+import { Select, Spinner } from '../components/ui';
+import { useImageGeneration } from '../imageGeneration';
+import { useLive, useViewCommand } from '../live';
 
 /** The gateway's OpenAI API, served to the app's own pages by the UI server. */
 const baseURL = new URL('/api/gateway/v1', location.href).href;
 
 const modelKey = 'wingman.chat.model';
 
+function showSettings(view: View) {
+  api.showWindow(view).catch((err) => console.error('Could not open Settings', err));
+}
+
 /** A chat window, opened from the menu bar: a simple chat with any model
  * Wingman serves, through its own API. */
 export function ChatWindow() {
   const live = useLive();
-  const models = useMemo(
-    () => (live.status?.models ?? []).filter((m) => m.type === 'completer'),
-    [live.status?.models],
-  );
+  useViewCommand(showSettings);
+  const models = useMemo(() => {
+    const all = live.status?.models ?? [];
+    // The gateway also registers video generators as renderers.
+    return [
+      ...all.filter((m) => m.type === 'completer'),
+      ...all.filter((m) => m.type === 'renderer' && (m.kind === 'local' || /image|dall-e|nano-banana|flux/i.test(m.id))),
+    ];
+  }, [live.status?.models]);
 
   const [picked, setPicked] = useState(() => localStorage.getItem(modelKey) ?? '');
-  const model = models.some((m) => m.id === picked) ? picked : (models[0]?.id ?? '');
+  const model = models.find((m) => m.id === picked) ?? models[0];
+  const generating = model?.type === 'renderer';
 
   // The connection reads the model when a message is sent, so switching
   // models keeps the conversation.
-  const modelRef = useRef(model);
-  modelRef.current = model;
+  const modelRef = useRef(model?.id);
+  modelRef.current = model?.id;
 
   const connection = useMemo(
     () =>
@@ -51,7 +63,10 @@ export function ChatWindow() {
   );
 
   const [threadId] = useState(() => crypto.randomUUID());
-  const { messages, sendMessage, isLoading, stop, clear, error } = useChat({ connection, threadId });
+  const conversation = useChat({ connection, threadId });
+  const images = useImageGeneration();
+  const { messages, isLoading, stop, clear, error } = generating ? images : conversation;
+  const [draft, setDraft] = useState(0);
 
   // macOS lists each window under its page's title.
   useEffect(() => {
@@ -66,12 +81,18 @@ export function ChatWindow() {
   return (
     <div className="flex h-full flex-col">
       <header className="app-toolbar window-controls-start window-controls-end">
-        <h1 className="app-toolbar-title">Chat</h1>
-        {models.length > 0 && (
+        <h1 className="app-toolbar-title">{generating ? 'Generate images' : 'Chat'}</h1>
+        {model && (
           <Select
-            className="w-auto max-w-56"
-            value={model}
-            options={models.map((m) => ({ value: m.id, label: m.id, group: m.kind === 'local' ? 'Local' : m.provider }))}
+            label="Model"
+            className="w-auto max-w-72 truncate"
+            value={model.id}
+            disabled={isLoading}
+            options={models.map((m) => ({
+              value: m.id,
+              label: m.vision ? `${m.id} · Vision` : m.id,
+              group: m.type === 'renderer' ? `Generate images · ${m.provider}` : m.provider,
+            }))}
             onChange={select}
           />
         )}
@@ -84,18 +105,37 @@ export function ChatWindow() {
           onClick={() => {
             stop();
             clear();
+            setDraft((n) => n + 1);
           }}
         >
           <SquarePen />
         </button>
       </header>
 
-      {models.length === 0 ? (
+      {!model ? (
         <NoModels loading={!live.status} />
       ) : (
         <>
           <Messages messages={messages} loading={isLoading} error={error} model={model} />
-          <Composer loading={isLoading} onSend={(text) => sendMessage(text)} onStop={stop} />
+          <ChatComposer
+            key={draft}
+            model={model}
+            loading={isLoading}
+            hasImages={messages.some((m) => m.role === 'user' && m.parts.some((p) => p.type === 'image'))}
+            onSend={(text, attachments, aspect, resolution) => {
+              if (generating) {
+                return images.generate(model.id, text, aspect, resolution);
+              }
+              if (!attachments.length) return conversation.sendMessage(text);
+              return conversation.sendMessage({
+                content: [
+                  ...attachments.map((url) => ({ type: 'image' as const, source: { type: 'url' as const, value: url } })),
+                  ...(text ? [{ type: 'text' as const, content: text }] : []),
+                ],
+              });
+            }}
+            onStop={stop}
+          />
         </>
       )}
     </div>
@@ -111,23 +151,28 @@ function Messages({
   messages: ReadonlyArray<UIMessage>;
   loading: boolean;
   error?: Error;
-  model: string;
+  model: GatewayModel;
 }) {
+  const generating = model.type === 'renderer';
   const end = useRef<HTMLDivElement>(null);
   const last = messages.at(-1);
   const lastText = last?.parts.map((p) => (p.type === 'text' || p.type === 'thinking' ? p.content : '')).join('');
 
   useEffect(() => {
     end.current?.scrollIntoView({ block: 'end' });
-  }, [messages.length, lastText, error]);
+  }, [messages.length, lastText, error, generating, loading]);
 
   if (messages.length === 0) {
     return (
       <div className="flex flex-1 flex-col items-center justify-center gap-2 px-6 pb-10 text-center">
-        <MessageSquare className="size-6 text-fg-dim" />
-        <span className="text-sm font-medium">Chat with {model}</span>
+        {generating ? <ImagePlus className="size-6 text-fg-dim" /> : <MessageSquare className="size-6 text-fg-dim" />}
+        <span className="text-sm font-medium">{generating ? 'Create an image with' : 'Chat with'} {model.id}</span>
         <span className="max-w-xs text-xs text-fg-dim">
-          Messages go through Wingman's API like any other client, so they show up in Activity.
+          {generating
+            ? 'Describe what you want to see. Each prompt creates a new image.'
+            : model.vision
+              ? 'Attach or paste images to ask a question.'
+              : "Messages go through Wingman's API and show up in Activity."}
         </span>
       </div>
     );
@@ -139,9 +184,15 @@ function Messages({
     <div className="flex-1 overflow-y-auto px-5 py-4">
       <div className="mx-auto flex max-w-2xl flex-col gap-4">
         {messages.map((m) => (
-          <Message key={m.id} message={m} />
+          <Message
+            key={m.id}
+            message={m}
+            onImageLoad={m === last ? () => end.current?.scrollIntoView({ block: 'end' }) : undefined}
+          />
         ))}
-        {waiting && <Typing />}
+        {waiting && (generating ? (
+          <div role="status" className="flex items-center gap-2 text-xs text-fg-dim"><Spinner /> Generating image…</div>
+        ) : <Typing />)}
         {error && (
           <div className="selectable rounded-md bg-danger/10 px-3 py-2 text-xs text-danger">{error.message}</div>
         )}
@@ -151,13 +202,31 @@ function Messages({
   );
 }
 
-function Message({ message }: { message: UIMessage }) {
+function Message({ message, onImageLoad }: { message: UIMessage; onImageLoad?: () => void }) {
   if (message.role === 'user') {
     const text = message.parts.map((p) => (p.type === 'text' ? p.content : '')).join('');
+    const images = message.parts.filter((p) => p.type === 'image');
     return (
       <div className="flex justify-end">
-        <div className="selectable max-w-[85%] rounded-2xl rounded-br-md bg-bg-elevated px-3.5 py-2 text-[13px] leading-relaxed whitespace-pre-wrap">
-          {text}
+        <div className="flex max-w-[85%] flex-col items-end gap-1.5">
+          {images.length > 0 && (
+            <div className="flex flex-wrap justify-end gap-1.5">
+              {images.map(({ source }, i) => (
+                <img
+                  key={i}
+                  src={source.type === 'data' ? `data:${source.mimeType};base64,${source.value}` : source.value}
+                  alt={`Attachment ${i + 1}`}
+                  onLoad={onImageLoad}
+                  className="max-h-40 max-w-60 rounded-xl object-contain"
+                />
+              ))}
+            </div>
+          )}
+          {text && (
+            <div className="selectable max-w-full rounded-2xl rounded-br-md bg-bg-elevated px-3.5 py-2 text-[13px] leading-relaxed whitespace-pre-wrap wrap-anywhere">
+              {text}
+            </div>
+          )}
         </div>
       </div>
     );
@@ -166,6 +235,25 @@ function Message({ message }: { message: UIMessage }) {
   return (
     <div className="flex flex-col gap-2 text-[13px] leading-relaxed">
       {message.parts.map((p, i) => {
+        if (p.type === 'image' && p.source.type === 'url') {
+          const format = p.source.mimeType?.split('/')[1] ?? 'png';
+          return (
+            <figure key={i} className="w-fit max-w-full">
+              <img
+                className="max-h-[min(60vh,100vh-16rem)] rounded-xl bg-bg-surface object-contain"
+                src={p.source.value}
+                alt="Generated image"
+                onLoad={onImageLoad}
+              />
+              <figcaption className="mt-1 flex items-center justify-between gap-2 text-xs text-fg-dim">
+                <span className="truncate">{message.name}</span>
+                <a className="btn btn-ghost text-xs" href={p.source.value} download={`wingman-${message.id}.${format}`}>
+                  <Download /> Save {format.toUpperCase()}
+                </a>
+              </figcaption>
+            </figure>
+          );
+        }
         if (p.type === 'thinking') {
           return p.content.trim() ? <Thinking key={i} text={p.content} /> : null;
         }
@@ -208,69 +296,6 @@ function Typing() {
   );
 }
 
-function Composer({ loading, onSend, onStop }: { loading: boolean; onSend: (text: string) => void; onStop: () => void }) {
-  const [text, setText] = useState('');
-  const input = useRef<HTMLTextAreaElement>(null);
-
-  useEffect(() => {
-    input.current?.focus();
-  }, []);
-
-  // The field grows with its text, up to about eight lines.
-  useEffect(() => {
-    const el = input.current;
-    if (!el) return;
-    el.style.height = 'auto';
-    el.style.height = `${Math.min(el.scrollHeight, 180)}px`;
-  }, [text]);
-
-  const send = () => {
-    const t = text.trim();
-    if (!t || loading) return;
-    onSend(t);
-    setText('');
-  };
-
-  const onKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
-    if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
-      e.preventDefault();
-      send();
-    }
-  };
-
-  return (
-    <div className="px-5 pt-1 pb-4">
-      <div className="mx-auto flex max-w-2xl items-end gap-2 rounded-xl border border-border bg-bg-input py-1.5 pr-1.5 pl-3 focus-within:border-border-strong">
-        <textarea
-          ref={input}
-          rows={1}
-          value={text}
-          placeholder="Message"
-          className="max-h-[180px] min-h-7 flex-1 resize-none bg-transparent py-1 text-[13px] leading-5 text-fg placeholder:text-fg-dim focus:outline-none"
-          onChange={(e) => setText(e.target.value)}
-          onKeyDown={onKeyDown}
-        />
-        {loading ? (
-          <button type="button" className="btn btn-secondary btn-icon rounded-lg" title="Stop" aria-label="Stop" onClick={onStop}>
-            <Square className="fill-current" />
-          </button>
-        ) : (
-          <button
-            type="button"
-            className="btn btn-primary btn-icon rounded-lg"
-            title="Send"
-            aria-label="Send"
-            disabled={!text.trim()}
-            onClick={send}
-          >
-            <ArrowUp />
-          </button>
-        )}
-      </div>
-    </div>
-  );
-}
-
 function NoModels({ loading }: { loading: boolean }) {
   if (loading) {
     return <div className="flex-1" />;
@@ -282,7 +307,7 @@ function NoModels({ loading }: { loading: boolean }) {
       <span className="max-w-sm text-xs text-fg-dim">
         Put model folders into your models folder, or add an OpenAI, Anthropic or Gemini key.
       </span>
-      <button type="button" className="btn btn-primary" onClick={() => api.showWindow('models').catch(() => {})}>
+      <button type="button" className="btn btn-primary" onClick={() => showSettings('models')}>
         Open Models
       </button>
     </div>

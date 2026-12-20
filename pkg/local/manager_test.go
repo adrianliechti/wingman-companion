@@ -374,6 +374,50 @@ func TestManualLoadAndUnload(t *testing.T) {
 	}
 }
 
+type waitingRenderer struct{}
+
+func (waitingRenderer) Render(ctx context.Context, _ string, _ *provider.RenderOptions) (*provider.Rendering, error) {
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+
+func TestRendererSharesResidentLimitAndReleasesOnCancel(t *testing.T) {
+	o := &fakeOpener{}
+	m := NewManager(o.open)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer m.Close(t.Context())
+	defer cancel()
+	m.Sync(1, []Config{{Model: "chat"}, {Model: "paint", ImageGeneration: true}})
+	if _, err := complete(t, m, "chat"); err != nil {
+		t.Fatal(err)
+	}
+	paint, _ := m.Model("paint")
+	if paint.renderer == nil || !errors.Is(m.Load("paint"), ErrNoPreload) {
+		t.Fatal("expected a renderer without a text engine to preload")
+	}
+	paint.renderer = waitingRenderer{}
+	done := make(chan error, 1)
+	go func() {
+		_, err := paint.Render(ctx, "kite", nil)
+		done <- err
+	}()
+	waitFor(t, "renderer", func() bool { return state(m, "paint") == StateReady })
+	if state(m, "chat") != StateUnloaded || o.count() != 1 || !o.opened[0].closed.Load() {
+		t.Fatal("renderer did not take the chat model's slot")
+	}
+	if m.Statuses()[1].Active != 1 || !errors.Is(m.Unload("paint"), ErrBusy) {
+		t.Fatal("generation should hold the slot until it finishes")
+	}
+	cancel()
+	if err := <-done; !errors.Is(err, context.Canceled) {
+		t.Fatalf("render: %v", err)
+	}
+	waitFor(t, "renderer release", func() bool { return state(m, "paint") == StateUnloaded })
+	if _, err := complete(t, m, "chat"); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestCloseUnloadsEverything(t *testing.T) {
 	o := &fakeOpener{}
 	m := NewManager(o.open)

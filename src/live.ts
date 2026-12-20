@@ -14,6 +14,19 @@ export interface Live {
 
 const emptyTotals: Totals = { requests: 0, errors: 0, input_tokens: 0, output_tokens: 0 };
 
+/** Native menu commands go to the focused window, which can be a chat. */
+export function useViewCommand(show: (view: View) => void) {
+  useEffect(() => {
+    const onCommand = (event: Event) => {
+      const command = (event as CustomEvent<string>).detail;
+      const view = command === 'settings' ? 'general' : command;
+      if (view === 'general' || view === 'models' || view === 'activity') show(view);
+    };
+    window.addEventListener('shell:command', onCommand);
+    return () => window.removeEventListener('shell:command', onCommand);
+  }, [show]);
+}
+
 /** Subscribes to the backend's event stream: gateway status, local models and requests. */
 export function useLive(): Live {
   const [connected, setConnected] = useState(false);

@@ -58,7 +58,7 @@
 }
 
 /* App shell, macOS 27 style: a flush, full-height sidebar beside the content,
-   both topped by a 48px row that doubles as the window's title bar. */
+   both topped by a row that doubles as the window's title bar. */
 @layer components {
   .sidebar {
     display: flex;
@@ -72,7 +72,7 @@
     flex-shrink: 0;
     align-items: center;
     gap: 0.25rem;
-    height: 3rem;
+    height: var(--shell-titlebar-height, 3rem);
     padding: 0 0.5rem 0 1rem;
   }
 
@@ -119,7 +119,7 @@
     flex-shrink: 0;
     align-items: center;
     gap: 0.5rem;
-    height: 3rem;
+    height: var(--shell-titlebar-height, 3rem);
     padding: 0 0.75rem 0 1.25rem;
   }
 

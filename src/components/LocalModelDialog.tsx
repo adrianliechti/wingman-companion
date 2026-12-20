@@ -105,7 +105,14 @@ export function LocalModelDialog({
       setInspection(result);
       setPath(result.path);
       if (adding) {
-        setOptions((o) => ({ ...o, path: result.path, architecture: result.architecture, model: result.suggested_model }));
+        setOptions({
+          path: result.path,
+          architecture: result.architecture,
+          model: result.suggested_model,
+          backend: info?.backend,
+          bits: result.bits[0] ?? 4,
+          idle_timeout: result.image_generation ? 0 : 300,
+        });
       }
     } catch (e) {
       setInspection(undefined);
@@ -149,18 +156,19 @@ export function LocalModelDialog({
     );
 
   const arch = inspection?.architecture ?? options.architecture;
-  const canSave = !!inspection?.supported && options.model.trim() !== '' && !saving;
+  const canSave = !!inspection?.supported && path === inspection.path && options.model.trim() !== '' && !inspecting && !saving;
 
   const budget = info?.memory.budget;
-  const auto = inspection ? autoContext(inspection, options, budget) : 0;
+  const language = inspection?.supported && !inspection.image_generation ? inspection : undefined;
+  const auto = language ? autoContext(language, options, budget) : 0;
   const context = options.context || auto;
-  const memory = inspection ? estimateMemory(inspection, options, context) : 0;
+  const memory = language ? estimateMemory(language, options, context) : 0;
 
-  const contextOptions: Option<number>[] = inspection
+  const contextOptions: Option<number>[] = language
     ? [
         { value: 0, label: `Automatic · ${formatContext(auto)}` },
-        ...inspection.contexts.map((c) => {
-          const bytes = estimateMemory(inspection, options, c.tokens);
+        ...language.contexts.map((c) => {
+          const bytes = estimateMemory(language, options, c.tokens);
           const fits = !budget || bytes <= budget;
           return {
             value: c.tokens,
@@ -172,11 +180,27 @@ export function LocalModelDialog({
     : [];
 
   // A saved context longer than the model allows is offered as is.
-  if (options.context && inspection && !inspection.contexts.some((c) => c.tokens === options.context)) {
+  if (options.context && language && !language.contexts.some((c) => c.tokens === options.context)) {
     contextOptions.push({ value: options.context, label: formatContext(options.context) });
   }
 
   const speculative = inspection?.predictor ? !!options.mtp : !!options.assistant;
+  const backend = options.backend ?? info?.backend ?? 'cpu';
+  const device = (
+    <Field label="Runs on" group>
+      <Segmented
+        label="Runs on"
+        value={backend}
+        options={backendOptions(info, options.backend)}
+        onChange={(backend) => set(inspection?.image_generation && backend === 'cpu' ? { backend, bits: 0 } : { backend })}
+      />
+    </Field>
+  );
+  const folder = !adding && (
+    <Field label="Folder" group>
+      <span className="selectable truncate text-xs text-fg-muted" title={path}>{path}</span>
+    </Field>
+  );
 
   return (
     <Dialog
@@ -238,11 +262,34 @@ export function LocalModelDialog({
         )}
 
         {inspection?.supported && (
-          <>
-            <Field label="Name" hint={`${architectureName(arch)}. Apps use this name to pick the model.`}>
-              <input className="input" value={options.model} onChange={(e) => set({ model: e.target.value })} spellCheck={false} />
-            </Field>
+          <Field
+            label="Name"
+            hint={`${architectureName(arch)}${inspection.vision ? ' with vision' : ''}. Apps use this name to pick the model.`}
+          >
+            <input className="input" value={options.model} onChange={(e) => set({ model: e.target.value })} spellCheck={false} />
+          </Field>
+        )}
 
+        {inspection?.supported && inspection.image_generation && (
+          <>
+            <p className="hint">Generates images from text. Wingman releases the model after each request.</p>
+            {device}
+            {backend !== 'cpu' && (
+              <Field label="Diffusion weights" hint="Lower precision uses less GPU memory and can change the image." group>
+                <Segmented
+                  label="Diffusion weights"
+                  value={options.bits}
+                  options={inspection.bits.map((b) => ({ value: b, label: weightsLabel(b) }))}
+                  onChange={(bits) => set({ bits })}
+                />
+              </Field>
+            )}
+            {folder}
+          </>
+        )}
+
+        {language && (
+          <>
             <div className="grid gap-4 sm:grid-cols-2">
               <Field label="Context length">
                 <Select value={options.context ?? 0} options={contextOptions} onChange={(v) => set({ context: v })} />
@@ -260,12 +307,12 @@ export function LocalModelDialog({
             </p>
 
             <Advanced>
-              {inspection.bits.length > 1 && (
+              {language.bits.length > 1 && (
                 <Field label="Weights" hint={weightsHint(options.bits, arch)} group>
                   <Segmented
                     label="Weights"
                     value={options.bits}
-                    options={inspection.bits.map((b) => ({ value: b, label: weightsLabel(b, arch) }))}
+                    options={language.bits.map((b) => ({ value: b, label: weightsLabel(b, arch) }))}
                     onChange={(bits) => set({ bits })}
                   />
                 </Field>
@@ -288,39 +335,26 @@ export function LocalModelDialog({
                 />
               </Field>
 
-              <Field label="Runs on" group>
-                <Segmented
-                  label="Runs on"
-                  value={options.backend ?? info?.backend ?? 'cpu'}
-                  options={backendOptions(info, options.backend)}
-                  onChange={(backend) => set({ backend })}
-                />
-              </Field>
+              {device}
 
-              {(inspection.predictor || inspection.assistant) && (
+              {(language.predictor || language.assistant) && (
                 <SwitchField
                   label="Speculative decoding"
                   hint={
-                    inspection.predictor
+                    language.predictor
                       ? `Drafts several tokens at once with the ${arch === 'inkling2_loop' ? 'DSpark predictor' : 'built-in predictor'}. GPU only.`
                       : `Drafts several tokens at once with the DFlash-2 assistant next to the model${
-                          inspection.assistant_bytes ? `, about ${formatBytes(inspection.assistant_bytes)} more memory` : ''
+                          language.assistant_bytes ? `, about ${formatBytes(language.assistant_bytes)} more memory` : ''
                         }.`
                   }
                   checked={speculative}
                   onChange={(on) =>
-                    inspection.predictor ? set({ mtp: on }) : set({ assistant: on ? inspection.assistant : '' })
+                    language.predictor ? set({ mtp: on }) : set({ assistant: on ? language.assistant : '' })
                   }
                 />
               )}
 
-              {!adding && (
-                <Field label="Folder" group>
-                  <span className="selectable truncate text-xs text-fg-muted" title={path}>
-                    {path}
-                  </span>
-                </Field>
-              )}
+              {folder}
             </Advanced>
           </>
         )}

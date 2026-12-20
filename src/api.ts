@@ -38,6 +38,7 @@ export interface GatewayModel {
   type: string;
   provider: string;
   kind: 'local' | 'remote';
+  vision?: boolean;
 }
 
 export interface GatewayStatus {
@@ -121,6 +122,8 @@ export interface Inspection {
   supported: boolean;
   reason?: string;
   architecture?: string;
+  vision?: boolean;
+  image_generation?: boolean;
   suggested_model: string;
   assistant?: string;
   predictor: boolean;
@@ -156,9 +159,10 @@ export interface Info {
   memory: { total: number; budget: number };
 }
 
-async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
+async function request<T>(method: string, path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
   const res = await fetch(path, {
     method,
+    signal,
     headers: body === undefined ? undefined : { 'Content-Type': 'application/json' },
     body: body === undefined ? undefined : JSON.stringify(body),
   });
@@ -167,7 +171,7 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
     let message = `${res.status} ${res.statusText}`;
     try {
       const data = await res.json();
-      if (data?.error) message = data.error;
+      if (data?.error) message = data.error.message ?? data.error;
     } catch {
       // not JSON
     }
@@ -194,6 +198,21 @@ export const api = {
   discovered: () => request<DiscoveredList>('GET', '/api/local/discovered'),
   rescan: () => request<DiscoveredList>('POST', '/api/local/rescan'),
   unload: (model: string) => request<void>('POST', `/api/local/models/${encodeURIComponent(model)}/unload`),
+
+  generateImage: async (model: string, prompt: string, aspect: string, resolution: string | undefined, signal: AbortSignal) => {
+    // Wingman's URL response is an inline data URL. It keeps the actual
+    // media type even when a cloud provider ignores the PNG preference.
+    const result = await request<{ data: { url: string }[] }>(
+      'POST',
+      '/api/gateway/v1/images/generations',
+      { model, prompt, aspect_ratio: aspect, resolution, output_format: 'png', response_format: 'url' },
+      signal,
+    );
+    const url = result.data?.[0]?.url;
+    const match = url?.match(/^data:(image\/(?:png|jpeg|webp|gif));base64,./i);
+    if (!match) throw new Error('The model returned no supported image.');
+    return { type: 'url' as const, value: url, mimeType: match[1].toLowerCase() };
+  },
 
   activity: () => request<{ records: ActivityRecord[]; totals: Totals }>('GET', '/api/activity'),
   clearActivity: () => request<void>('DELETE', '/api/activity'),

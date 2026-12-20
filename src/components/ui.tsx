@@ -62,16 +62,22 @@ export function Select<T extends string | number>({
   value,
   options,
   onChange,
+  label,
+  disabled,
   className = '',
 }: {
   value: T;
   options: Option<T>[];
   onChange: (value: T) => void;
+  label?: string;
+  disabled?: boolean;
   className?: string;
 }) {
   return (
     <select
       className={`input select ${className}`}
+      aria-label={label}
+      disabled={disabled}
       value={String(value)}
       onChange={(e) => {
         const option = options.find((o) => String(o.value) === e.target.value);

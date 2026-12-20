@@ -132,13 +132,10 @@ func folderSignature(dir string) (signature, bool) {
 	var sig signature
 	config := false
 
-	for _, e := range entries {
-		if e.Name() == "config.json" || e.Name() == "params.json" {
-			config = true
-		}
+	add := func(e os.DirEntry) {
 		info, err := e.Info()
 		if err != nil || info.IsDir() {
-			continue
+			return
 		}
 		sig.files++
 		sig.size += info.Size()
@@ -147,7 +144,30 @@ func folderSignature(dir string) (signature, bool) {
 		}
 	}
 
-	return sig, config
+	diffusers := false
+	for _, e := range entries {
+		if e.Name() == "config.json" || e.Name() == "params.json" {
+			config = true
+		}
+		if e.Name() == "model_index.json" {
+			diffusers = true
+		}
+		add(e)
+	}
+	// Diffusers puts the weights and configs one level below the index.
+	// Recheck incomplete snapshots as their components finish copying.
+	if diffusers {
+		for _, e := range entries {
+			if e.IsDir() && !strings.HasPrefix(e.Name(), ".") {
+				files, _ := os.ReadDir(filepath.Join(dir, e.Name()))
+				for _, file := range files {
+					add(file)
+				}
+			}
+		}
+	}
+
+	return sig, config || diffusers
 }
 
 // AutoID is the provider ID of a model served from the models directory
@@ -156,20 +176,20 @@ func AutoID(name string) string {
 	return "auto-" + name
 }
 
-// DefaultLocal serves a discovered model with wingman-engine's defaults:
-// 4-bit weights (the shipped weights for Muse, Mistral and Inkling), FP32
-// KV cache, the engine's default context and no speculative decoding, on the
-// platform's GPU. It is unloaded after five idle minutes.
+// DefaultLocal uses original weights for image generation. Language models
+// use 4-bit weights, FP32 KV cache and five minutes of idle time.
 func DefaultLocal(f Found) settings.Local {
-	return settings.Local{
+	l := settings.Local{
 		Model:        f.SuggestedModel,
 		Path:         f.Path,
 		Architecture: f.Architecture,
 		Backend:      settings.DefaultBackend(),
-		Bits:         4,
-		KVBits:       32,
-		IdleTimeout:  DefaultIdleTimeout,
 	}
+	if !f.ImageGeneration {
+		l.Bits, l.KVBits = 4, 32
+		l.IdleTimeout = DefaultIdleTimeout
+	}
+	return l
 }
 
 // DefaultIdleTimeout unloads idle models after five minutes, like Ollama.

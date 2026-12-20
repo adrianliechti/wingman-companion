@@ -123,7 +123,7 @@ func (a *App) Apply(s settings.Settings) error {
 	found := a.Models.Scan()
 	a.scanned = fingerprint(found)
 
-	return a.Gateway.Apply(local.WithDiscovered(s, found))
+	return a.Gateway.ApplyWithDiscovered(s, found)
 }
 
 // watch picks up model folders that are added, removed or finish copying.
@@ -158,7 +158,7 @@ func (a *App) watch() {
 func fingerprint(found []local.Found) string {
 	var b strings.Builder
 	for _, f := range found {
-		fmt.Fprintf(&b, "%s|%s|%t|%s|%s\n", f.Path, f.SuggestedModel, f.Supported, f.Architecture, f.Error)
+		fmt.Fprintf(&b, "%s|%s|%t|%s|%t|%t|%s\n", f.Path, f.SuggestedModel, f.Supported, f.Architecture, f.Vision, f.ImageGeneration, f.Error)
 	}
 	return b.String()
 }

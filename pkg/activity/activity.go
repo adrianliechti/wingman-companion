@@ -458,6 +458,27 @@ func (c *completer) Complete(ctx context.Context, messages []provider.Message, o
 	}
 }
 
+// Renderer identifies image requests in Activity and daily usage. The HTTP
+// middleware records the duration and any generation error.
+func (h *Hub) Renderer(model, providerName string, next provider.Renderer) provider.Renderer {
+	return &renderer{hub: h, model: model, provider: providerName, next: next}
+}
+
+type renderer struct {
+	hub             *Hub
+	model, provider string
+	next            provider.Renderer
+}
+
+func (r *renderer) Render(ctx context.Context, prompt string, opts *provider.RenderOptions) (*provider.Rendering, error) {
+	if rec := fromContext(ctx); rec != nil {
+		r.hub.update(rec, func(rec *Record) {
+			rec.Model, rec.Provider = r.model, r.provider
+		})
+	}
+	return r.next.Render(ctx, prompt, opts)
+}
+
 func ms(d time.Duration) float64 {
 	return float64(d.Microseconds()) / 1000
 }

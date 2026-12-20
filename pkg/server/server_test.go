@@ -119,3 +119,38 @@ func TestUnknownModelControl(t *testing.T) {
 		t.Fatalf("pick without picker: %d", code)
 	}
 }
+
+func TestChatAndSettingsWindowRouting(t *testing.T) {
+	var chats, settingsViews []string
+	s := New(Options{
+		NewWindow: func(params map[string]string) error {
+			chats = append(chats, params["view"])
+			return nil
+		},
+		ShowWindow: func(params map[string]string) error {
+			settingsViews = append(settingsViews, params["view"])
+			return nil
+		},
+	})
+	navigation, unsubscribe := s.subscribeNavigation()
+	defer unsubscribe()
+	for _, view := range []string{"chat", "general", "chat", "models", "activity"} {
+		status, body := call(t, s, "POST", "/api/window", `{"view":"`+view+`"}`)
+		if status != http.StatusNoContent {
+			t.Fatalf("open %s: %d %s", view, status, body)
+		}
+		select {
+		case got := <-navigation:
+			if view == "chat" || got != view {
+				t.Fatalf("opening %s navigated Settings to %s", view, got)
+			}
+		default:
+			if view != "chat" {
+				t.Fatalf("missing navigation to %s", view)
+			}
+		}
+	}
+	if strings.Join(chats, ",") != "chat,chat" || strings.Join(settingsViews, ",") != "general,models,activity" {
+		t.Fatalf("new chats %v, shared Settings %v", chats, settingsViews)
+	}
+}

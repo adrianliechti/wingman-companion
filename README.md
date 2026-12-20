@@ -3,9 +3,12 @@
 A desktop app that serves local models and cloud providers behind one
 OpenAI, Anthropic and Gemini compatible API, like Ollama or LM Studio.
 
-- **Local models** run in-process on [wingman-engine](../wingman-engine). Every
-  configured model is listed in `/v1/models`; the first request loads it, and it
-  is unloaded again after a period without traffic.
+- **Local models** run in-process on [wingman-engine](../wingman-engine).
+  Wingman lists the models in `/v1/models` and loads them on demand.
+- **Chat** opens in a new window from the menu bar. Ask questions about
+  images with a vision model or generate images from a text prompt. Use
+  **Settings…** (⌘, on macOS) to open or focus the shared settings window
+  while keeping your chats open.
 - **Cloud providers** (OpenAI, Anthropic, Gemini) are added with an API key; you
   pick which of the account's models to expose. The latest generation is
   offered and selected by default: the newest model of each current family
@@ -40,6 +43,36 @@ curl http://127.0.0.1:4242/v1/chat/completions \
   -d '{"model":"qwen4-35b-a3b","messages":[{"role":"user","content":"Hello!"}]}'
 ```
 
+## Images in Chat
+
+Open **Chat…** in the menu bar. In the model picker, **Vision** marks local
+models that can read images. Attach, paste or drop one or more PNG, JPEG or
+GIF files into the composer. Local models read the first frame of a GIF.
+Follow-up messages include the images in the conversation. Switching to a
+cloud model and sending a message shares that history with the provider.
+
+Under **Generate images**, choose an image model, describe the image and
+select the aspect ratio. Each prompt runs independently. Save the result
+from the message or switch back to a chat model to resume your conversation.
+Both kinds of requests appear in Activity.
+
+For local generation, put a complete Qwen-Image-2.1 or Turbo Diffusers
+snapshot in the models folder. Keep `model_index.json` and its component
+directories together. The default resolution is 0.5K (512 × 512 for a
+square). You can also choose 1K or 2K. Under **Models**, GPU users can
+reduce memory use by packing diffusion weights to 8 or 4 bits. CPU generation
+uses the original weights. Local generation accepts text prompts only.
+
+API clients can send inline base64 image data URLs as `image_url` parts
+to `/v1/chat/completions`. To generate a PNG, call `/v1/images/generations`
+and decode `data[0].b64_json` from the response.
+
+```sh
+curl http://127.0.0.1:4242/v1/images/generations \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"qwen-image-2.1-turbo","prompt":"A paper kite over Lake Zurich","aspect_ratio":"3:2","resolution":"0.5K"}'
+```
+
 ## Models folder
 
 Hugging Face model folders in the models folder are served automatically, with
@@ -56,14 +89,13 @@ Muse DFlash-2 assistants (`<model>-assistant`) are skipped.
 `WINGMAN_HOME` (default `~/.wingman`) also holds the packed weight cache,
 `$WINGMAN_HOME/cache/weights`, and the app's settings, `$WINGMAN_HOME/desktop.json`.
 
-Under Models each discovered model can be customized (model ID, weights, KV cache,
-context, backend, speculative decoding, idle timeout) or disabled. Use **Add ▸
-Local model** to serve a folder from elsewhere.
+Under **Models**, select a discovered model to customize it or use its switch
+to disable it. Choose **Add folder…** to serve a folder from elsewhere.
 
-Models use wingman-engine's defaults: 4-bit weights (the shipped weights for
-Muse, Mistral and Inkling), full-precision KV cache, no speculative decoding, on
-the GPU. A model's dialog shows its name, context length, idle timeout and
-estimated memory; weights, KV cache, device and speculative decoding are under
+Language models use 4-bit weights by default (the shipped weights for
+Muse, Mistral and Inkling), a full-precision KV cache and no speculative
+decoding. The model dialog shows its name, context length, idle timeout and
+estimated memory. Find weights, KV cache, device and speculative decoding under
 **Advanced**.
 
 The engine reserves the whole KV cache when a model loads, and its own default
@@ -77,7 +109,7 @@ length up to the model's limit can be chosen by hand.
 
 ### Loading and unloading
 
-- A model loads on its first request; concurrent requests wait for the same load.
+- A language model loads on its first request. Concurrent requests wait for the same load.
 - After its idle timeout (default 5 minutes) without requests it is unloaded and
   the memory is returned to the OS. Activity lists the models in memory with
   their countdown and can unload one early.
@@ -85,6 +117,8 @@ length up to the model's limit can be chosen by hand.
   resident.
   Loading another one first unloads the least recently used idle model, or waits
   until a busy one finishes.
+- Image generation shares this limit. The engine runs one request at a time
+  per image model and releases the weights after each request.
 - Packed 4/8-bit weights are cached in `$WINGMAN_HOME/cache/weights`
   (`~/.wingman/cache/weights`; set `WINGMAN_HOME` to move it). The first
   load of a model packs its weights and takes much longer than later loads.
@@ -124,7 +158,8 @@ through the environment while its configuration is parsed, not written to disk.
 | `src/` | React UI (Vite, Tailwind) |
 
 The sibling checkouts `../wingman`, `../wingman-engine` and `../go-shell` are used
-through `replace` directives in `go.mod`.
+through `replace` directives in `go.mod`. Chat windows use go-shell's
+`WindowOptions.Auxiliary` (commit `d8fb664` or later).
 
 ### UI development
 

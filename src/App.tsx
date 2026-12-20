@@ -1,15 +1,12 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import { Activity, Boxes, Settings2 } from 'lucide-react';
 import { api, type Info, type View } from './api';
-import { useLive } from './live';
+import { useLive, useViewCommand } from './live';
 import { ActivityView } from './views/ActivityView';
 import { GeneralView } from './views/GeneralView';
 import { ModelsView } from './views/ModelsView';
 
 const views: View[] = ['general', 'models', 'activity'];
-
-/** Native menu commands (File ▸ General / Models / Activity) and their views. */
-const commands: Record<string, View> = { general: 'general', settings: 'general', models: 'models', activity: 'activity' };
 
 function isView(v: unknown): v is View {
   return views.includes(v as View);
@@ -28,23 +25,16 @@ export function App() {
     api.info().then(setInfo).catch(() => {});
   };
   useEffect(loadInfo, []);
+  useViewCommand(setView);
 
   useEffect(() => {
-    const onCommand = (e: Event) => {
-      const v = commands[(e as CustomEvent<string>).detail];
-      if (v) setView(v);
-    };
-    // The menu bar popover asks an open window to switch views.
+    // The tray or a chat can ask an open Settings window to switch views.
     const onNavigate = (e: Event) => {
       const v = (e as CustomEvent<View>).detail;
       if (isView(v)) setView(v);
     };
-    window.addEventListener('shell:command', onCommand);
     window.addEventListener('wingman:navigate', onNavigate);
-    return () => {
-      window.removeEventListener('shell:command', onCommand);
-      window.removeEventListener('wingman:navigate', onNavigate);
-    };
+    return () => window.removeEventListener('wingman:navigate', onNavigate);
   }, []);
 
   const { status } = live;

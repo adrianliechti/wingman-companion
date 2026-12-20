@@ -308,6 +308,8 @@ func statusFor(err error) int {
 		return http.StatusNotFound
 	case errors.Is(err, local.ErrBusy):
 		return http.StatusConflict
+	case errors.Is(err, local.ErrNoPreload):
+		return http.StatusBadRequest
 	}
 	return http.StatusInternalServerError
 }
@@ -330,8 +332,8 @@ func (s *Server) handleUsage(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, s.opts.Activity.Usage.Since(min(max(days, 1), activity.UsageDays)))
 }
 
-// handleWindow shows the app's window on a view: it opens one when none is
-// open and switches the open ones over.
+// Each chat opens separately. General, Models and Activity share a Settings
+// window, which gets the requested view by URL on open or by event on reuse.
 func (s *Server) handleWindow(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		View string `json:"view"`

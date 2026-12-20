@@ -21,8 +21,11 @@ func main() {
 		UI:         desktop.DistFS,
 		PickFolder: shell.PickFolder,
 		ShowWindow: shell.ShowWindow,
-		NewWindow:  shell.NewWindow,
-		Quit:       shell.Quit,
+		// Chats open independently. ShowWindow should only find Settings.
+		NewWindow: func(params map[string]string) error {
+			return shell.OpenWindow(shell.WindowOptions{Params: params, Auxiliary: true})
+		},
+		Quit: shell.Quit,
 	})
 
 	if err != nil {
@@ -43,17 +46,15 @@ func main() {
 		// shows the window.
 		Hidden: true,
 
-		// The page draws under the title bar: the macOS traffic lights sit in
-		// the sidebar's top row, centered in its 48px toolbar height.
+		// Use the compact macOS toolbar and let go-shell position its controls.
 		TitleBar: shell.TitleBarOptions{
-			Overlay:         true,
-			ControlsOffsetX: 8,
-			ControlsOffsetY: 8,
-
-			Height: 48,
+			Overlay: true,
+			Height:  40,
 		},
 
 		FileMenu: []shell.MenuItem{
+			{Title: "Settings…", Command: "settings", Key: ","},
+			{Separator: true},
 			{Title: "General", Command: "general", Key: "1"},
 			{Title: "Models", Command: "models", Key: "2"},
 			{Title: "Activity", Command: "activity", Key: "3"},
