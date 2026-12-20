@@ -1,0 +1,221 @@
+export type ProviderType = 'local' | 'openai' | 'anthropic' | 'gemini';
+export type RemoteType = Exclude<ProviderType, 'local'>;
+
+export interface LocalOptions {
+  model: string;
+  path: string;
+  architecture?: string;
+  backend?: string;
+  bits: number;
+  expert_bits?: number;
+  kv_bits?: number;
+  context?: number;
+  mtp?: boolean;
+  assistant?: string;
+  idle_timeout: number;
+}
+
+export interface Provider {
+  id: string;
+  type: ProviderType;
+  name?: string;
+  disabled?: boolean;
+  token?: string;
+  token_hint?: string;
+  models?: string[];
+  local?: LocalOptions;
+}
+
+export interface Settings {
+  server: { address: string; token?: string };
+  /** max_memory is the percent of physical memory local models may use; 0 means 75. */
+  engine: { max_loaded: number; max_memory?: number };
+  providers: Provider[];
+}
+
+export interface GatewayModel {
+  id: string;
+  type: string;
+  provider: string;
+  kind: 'local' | 'remote';
+}
+
+export interface GatewayStatus {
+  address: string;
+  url: string;
+  listening: boolean;
+  error?: string;
+  secured: boolean;
+  models: GatewayModel[] | null;
+}
+
+export type ModelState = 'unloaded' | 'loading' | 'ready' | 'unloading' | 'error';
+
+export interface LocalStatus {
+  model: string;
+  path: string;
+  state: ModelState;
+  error?: string;
+  backend?: string;
+  active: number;
+  loaded_at?: string;
+  last_used?: string;
+  unload_at?: string;
+  load_seconds?: number;
+  context?: number;
+  idle_timeout: number;
+}
+
+export interface ActivityRecord {
+  id: number;
+  time: string;
+  method: string;
+  path: string;
+  api: 'openai' | 'anthropic' | 'gemini';
+  model?: string;
+  provider?: string;
+  client?: string;
+  stream?: boolean;
+  state: 'running' | 'done' | 'error';
+  status?: number;
+  error?: string;
+  duration_ms?: number;
+  first_token_ms?: number;
+  input_tokens?: number;
+  output_tokens?: number;
+  cached_tokens?: number;
+}
+
+export interface Totals {
+  requests: number;
+  errors: number;
+  input_tokens: number;
+  output_tokens: number;
+}
+
+/** One model's finished requests on one day. */
+export interface UsageRow {
+  date: string;
+  model: string;
+  provider?: string;
+  requests: number;
+  errors: number;
+  input_tokens: number;
+  output_tokens: number;
+  cached_tokens?: number;
+}
+
+/** The window's views. */
+export type View = 'activity' | 'models' | 'general';
+
+export interface CatalogModel {
+  id: string;
+  name?: string;
+  type?: string;
+  /** The newest model of a current model family, offered by default. */
+  latest?: boolean;
+}
+
+export interface Inspection {
+  path: string;
+  supported: boolean;
+  reason?: string;
+  architecture?: string;
+  suggested_model: string;
+  assistant?: string;
+  predictor: boolean;
+  bits: number[];
+  context_limit?: number;
+  /** Resident weights by bits option. */
+  weight_bytes: Record<string, number>;
+  /** Offered context lengths with the KV cache they reserve, by KV bits. */
+  contexts: { tokens: number; kv_bytes: Record<string, number> }[];
+  assistant_bytes?: number;
+  predictor_bytes?: number;
+}
+
+export interface Discovered extends Inspection {
+  name: string;
+  error?: string;
+  provider?: string;
+  served: boolean;
+  defaults: LocalOptions;
+}
+
+export interface DiscoveredList {
+  dir: string;
+  models: Discovered[];
+}
+
+export interface Info {
+  settings_path: string;
+  models_dir: string;
+  picker: boolean;
+  backend: string;
+  /** Physical memory and the share local models may use. */
+  memory: { total: number; budget: number };
+}
+
+async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
+  const res = await fetch(path, {
+    method,
+    headers: body === undefined ? undefined : { 'Content-Type': 'application/json' },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+
+  if (!res.ok) {
+    let message = `${res.status} ${res.statusText}`;
+    try {
+      const data = await res.json();
+      if (data?.error) message = data.error;
+    } catch {
+      // not JSON
+    }
+    throw new Error(message);
+  }
+
+  if (res.status === 202 || res.status === 204) {
+    return undefined as T;
+  }
+
+  return res.json() as Promise<T>;
+}
+
+export const api = {
+  info: () => request<Info>('GET', '/api/info'),
+  settings: () => request<Settings>('GET', '/api/settings'),
+  saveSettings: (s: Settings) => request<Settings>('PUT', '/api/settings', s),
+
+  catalog: (type: RemoteType, token: string, providerId?: string) =>
+    request<{ models: CatalogModel[] }>('POST', '/api/catalog', { type, token, provider_id: providerId }),
+
+  inspect: (path: string) => request<Inspection>('POST', '/api/local/inspect', { path }),
+  pickFolder: () => request<{ path: string }>('POST', '/api/local/pick'),
+  discovered: () => request<DiscoveredList>('GET', '/api/local/discovered'),
+  rescan: () => request<DiscoveredList>('POST', '/api/local/rescan'),
+  unload: (model: string) => request<void>('POST', `/api/local/models/${encodeURIComponent(model)}/unload`),
+
+  activity: () => request<{ records: ActivityRecord[]; totals: Totals }>('GET', '/api/activity'),
+  clearActivity: () => request<void>('DELETE', '/api/activity'),
+
+  /** Usage of the last days, today included. */
+  usage: (days: number) => request<UsageRow[]>('GET', `/api/usage?days=${days}`),
+
+  /** Brings the app's window to the front on a view, opening one if needed;
+   * 'chat' opens a chat window of its own. */
+  showWindow: (view: View | 'chat') => request<void>('POST', '/api/window', { view }),
+  quit: () => request<void>('POST', '/api/quit'),
+};
+
+export const providerNames: Record<ProviderType, string> = {
+  local: 'Local model',
+  openai: 'OpenAI',
+  anthropic: 'Anthropic',
+  gemini: 'Gemini',
+};
+
+export function providerLabel(p: Provider): string {
+  if (p.name) return p.name;
+  if (p.type === 'local') return p.local?.model || 'Local model';
+  return providerNames[p.type];
+}

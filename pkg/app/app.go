@@ -1,0 +1,177 @@
+// Package app wires the settings, gateway, local models and UI backend
+// together for the desktop app and the headless daemon.
+package app
+
+import (
+	"context"
+	"fmt"
+	"io/fs"
+	"log/slog"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/adrianliechti/wingman-desktop/pkg/activity"
+	"github.com/adrianliechti/wingman-desktop/pkg/gateway"
+	"github.com/adrianliechti/wingman-desktop/pkg/local"
+	"github.com/adrianliechti/wingman-desktop/pkg/server"
+	"github.com/adrianliechti/wingman-desktop/pkg/settings"
+)
+
+type Options struct {
+	// SettingsPath defaults to the user configuration directory.
+	SettingsPath string
+
+	// ModelsDir defaults to settings.ModelsDir().
+	ModelsDir string
+
+	UI         fs.FS
+	PickFolder func(title string) (string, error)
+
+	// ShowWindow, NewWindow and Quit control the desktop windows; nil
+	// without them.
+	ShowWindow func(params map[string]string) error
+	NewWindow  func(params map[string]string) error
+	Quit       func()
+}
+
+type App struct {
+	Settings *settings.Store
+	Activity *activity.Hub
+	Locals   *local.Manager
+	Gateway  *gateway.Gateway
+	Models   *local.Scanner
+
+	// UI is the desktop UI's backend and assets.
+	UI *server.Server
+
+	mu       sync.Mutex
+	scanned  string // fingerprint of the last applied scan
+	stop     chan struct{}
+	watching sync.WaitGroup
+}
+
+// Start loads the settings and starts the gateway. A gateway that cannot
+// start (for example a port in use) is reported in its status instead.
+func Start(opts Options) (*App, error) {
+	path := opts.SettingsPath
+	if path == "" {
+		p, err := settings.DefaultPath()
+		if err != nil {
+			return nil, err
+		}
+		path = p
+	}
+
+	store, err := settings.Open(path)
+	if err != nil {
+		return nil, err
+	}
+
+	modelsDir := opts.ModelsDir
+	if modelsDir == "" {
+		modelsDir = settings.ModelsDir()
+	}
+
+	// Daily usage lives next to the settings, in $WINGMAN_HOME/usage.json.
+	usage, err := activity.OpenUsage(filepath.Join(filepath.Dir(path), "usage.json"))
+	if err != nil {
+		return nil, err
+	}
+
+	a := &App{
+		Settings: store,
+		Activity: activity.New(500),
+		Locals:   local.NewManager(nil),
+		Models:   local.NewScanner(modelsDir),
+		stop:     make(chan struct{}),
+	}
+	a.Activity.Usage = usage
+
+	a.Gateway = gateway.New(a.Activity, a.Locals)
+
+	if err := a.Apply(store.Get()); err != nil {
+		slog.Error("gateway configuration", "error", err)
+	}
+
+	a.UI = server.New(server.Options{
+		Settings:   store,
+		Gateway:    a.Gateway,
+		Locals:     a.Locals,
+		Activity:   a.Activity,
+		Models:     a.Models,
+		Apply:      a.Apply,
+		UI:         opts.UI,
+		PickFolder: opts.PickFolder,
+		ShowWindow: opts.ShowWindow,
+		NewWindow:  opts.NewWindow,
+		Quit:       opts.Quit,
+	})
+
+	a.watching.Add(1)
+	go a.watch()
+
+	return a, nil
+}
+
+// Apply serves the settings plus the models found in the models directory.
+func (a *App) Apply(s settings.Settings) error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+
+	found := a.Models.Scan()
+	a.scanned = fingerprint(found)
+
+	return a.Gateway.Apply(local.WithDiscovered(s, found))
+}
+
+// watch picks up model folders that are added, removed or finish copying.
+func (a *App) watch() {
+	defer a.watching.Done()
+
+	ticker := time.NewTicker(10 * time.Second)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case <-a.stop:
+			return
+		case <-ticker.C:
+		}
+
+		found := a.Models.Scan()
+
+		a.mu.Lock()
+		changed := fingerprint(found) != a.scanned
+		a.mu.Unlock()
+
+		if changed {
+			slog.Info("models folder changed", "dir", a.Models.Dir)
+			if err := a.Apply(a.Settings.Get()); err != nil {
+				slog.Error("gateway configuration", "error", err)
+			}
+		}
+	}
+}
+
+func fingerprint(found []local.Found) string {
+	var b strings.Builder
+	for _, f := range found {
+		fmt.Fprintf(&b, "%s|%s|%t|%s|%s\n", f.Path, f.SuggestedModel, f.Supported, f.Architecture, f.Error)
+	}
+	return b.String()
+}
+
+// Close stops serving and unloads the local models.
+func (a *App) Close() {
+	close(a.stop)
+	a.watching.Wait()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	a.Gateway.Close(ctx)
+	a.Locals.Close(ctx)
+	a.Activity.Usage.Close()
+}

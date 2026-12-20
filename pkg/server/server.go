@@ -1,0 +1,514 @@
+// Package server is the desktop UI's backend: settings, provider catalogs,
+// local model control and a live event stream of the gateway's activity.
+package server
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"log/slog"
+	"net/http"
+	"path"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/adrianliechti/wingman-desktop/pkg/activity"
+	"github.com/adrianliechti/wingman-desktop/pkg/catalog"
+	"github.com/adrianliechti/wingman-desktop/pkg/gateway"
+	"github.com/adrianliechti/wingman-desktop/pkg/local"
+	"github.com/adrianliechti/wingman-desktop/pkg/settings"
+)
+
+type Options struct {
+	Settings *settings.Store
+	Gateway  *gateway.Gateway
+	Locals   *local.Manager
+	Activity *activity.Hub
+	Models   *local.Scanner
+
+	// Apply serves saved settings together with the models directory.
+	Apply func(settings.Settings) error
+
+	// UI holds the built web assets.
+	UI fs.FS
+
+	// PickFolder opens a native folder chooser; nil when unavailable.
+	PickFolder func(title string) (string, error)
+
+	// ShowWindow brings the app's window to the front, or opens one with
+	// params; NewWindow always opens another; Quit ends the app. All are nil
+	// without a window (wingmand).
+	ShowWindow func(params map[string]string) error
+	NewWindow  func(params map[string]string) error
+	Quit       func()
+}
+
+type Server struct {
+	opts Options
+	mux  *http.ServeMux
+
+	// navigation tells open pages which view to show.
+	navMu sync.Mutex
+	navs  map[chan string]struct{}
+}
+
+// views the window can show; a chat opens in a window of its own.
+var views = map[string]bool{"activity": true, "chat": true, "general": true, "models": true}
+
+func New(opts Options) *Server {
+	s := &Server{opts: opts, mux: http.NewServeMux(), navs: map[chan string]struct{}{}}
+
+	s.mux.HandleFunc("GET /api/info", s.handleInfo)
+	s.mux.HandleFunc("GET /api/settings", s.handleGetSettings)
+	s.mux.HandleFunc("PUT /api/settings", s.handlePutSettings)
+	s.mux.HandleFunc("POST /api/catalog", s.handleCatalog)
+	s.mux.HandleFunc("POST /api/local/inspect", s.handleInspect)
+	s.mux.HandleFunc("POST /api/local/pick", s.handlePick)
+	s.mux.HandleFunc("GET /api/local/discovered", s.handleDiscovered)
+	s.mux.HandleFunc("POST /api/local/rescan", s.handleRescan)
+	s.mux.HandleFunc("POST /api/local/models/{model}/load", s.handleLoad)
+	s.mux.HandleFunc("POST /api/local/models/{model}/unload", s.handleUnload)
+	s.mux.HandleFunc("GET /api/activity", s.handleActivity)
+	s.mux.HandleFunc("DELETE /api/activity", s.handleClearActivity)
+	s.mux.HandleFunc("GET /api/events", s.handleEvents)
+	s.mux.HandleFunc("GET /api/usage", s.handleUsage)
+	s.mux.HandleFunc("POST /api/window", s.handleWindow)
+	s.mux.HandleFunc("POST /api/quit", s.handleQuit)
+	s.mux.Handle("/api/gateway/", http.StripPrefix("/api/gateway", http.HandlerFunc(s.handleGateway)))
+
+	if opts.UI != nil {
+		s.mux.Handle("/", spa(opts.UI))
+	}
+
+	return s
+}
+
+func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	s.mux.ServeHTTP(w, r)
+}
+
+func (s *Server) handleInfo(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, map[string]any{
+		"settings_path": s.opts.Settings.Path(),
+		"models_dir":    s.opts.Models.Dir,
+		"memory":        local.SystemMemory(s.opts.Settings.Get().Engine.MemoryPercent()),
+		"picker":        s.opts.PickFolder != nil,
+		"backend":       settings.DefaultBackend(),
+	})
+}
+
+// providerView hides stored API keys from the page.
+type providerView struct {
+	settings.Provider
+	TokenHint string `json:"token_hint,omitempty"`
+}
+
+type settingsView struct {
+	Server    settings.Server `json:"server"`
+	Engine    settings.Engine `json:"engine"`
+	Providers []providerView  `json:"providers"`
+}
+
+func view(st settings.Settings) settingsView {
+	v := settingsView{Server: st.Server, Engine: st.Engine, Providers: []providerView{}}
+	for _, p := range st.Providers {
+		pv := providerView{Provider: p}
+		if p.Token != "" {
+			pv.TokenHint = hint(p.Token)
+			pv.Token = ""
+		}
+		v.Providers = append(v.Providers, pv)
+	}
+	return v
+}
+
+func hint(token string) string {
+	if len(token) <= 8 {
+		return "••••"
+	}
+	return "••••" + token[len(token)-4:]
+}
+
+func (s *Server) handleGetSettings(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, view(s.opts.Settings.Get()))
+}
+
+func (s *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
+	var in settingsView
+	if err := readJSON(r, &in); err != nil {
+		writeError(w, http.StatusBadRequest, err)
+		return
+	}
+
+	current := s.opts.Settings.Get()
+
+	next := settings.Settings{Server: in.Server, Engine: in.Engine}
+	for _, pv := range in.Providers {
+		p := pv.Provider
+		// An empty key keeps the stored one.
+		if p.Token == "" && p.ID != "" {
+			if old, ok := current.Provider(p.ID); ok && old.Type == p.Type {
+				p.Token = old.Token
+			}
+		}
+		next.Providers = append(next.Providers, p)
+	}
+
+	saved, err := s.opts.Settings.Save(next)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err)
+		return
+	}
+
+	if err := s.opts.Apply(saved); err != nil {
+		// Saved, but the gateway keeps its previous configuration.
+		slog.Error("apply settings", "error", err)
+		writeError(w, http.StatusUnprocessableEntity, err)
+		return
+	}
+
+	writeJSON(w, view(saved))
+}
+
+func (s *Server) handleCatalog(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Type       settings.ProviderType `json:"type"`
+		Token      string                `json:"token"`
+		ProviderID string                `json:"provider_id"`
+	}
+	if err := readJSON(r, &in); err != nil {
+		writeError(w, http.StatusBadRequest, err)
+		return
+	}
+
+	token := strings.TrimSpace(in.Token)
+	if token == "" && in.ProviderID != "" {
+		if p, ok := s.opts.Settings.Get().Provider(in.ProviderID); ok && p.Type == in.Type {
+			token = p.Token
+		}
+	}
+
+	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
+	defer cancel()
+
+	models, err := catalog.List(ctx, in.Type, token)
+	if err != nil {
+		writeError(w, http.StatusBadGateway, err)
+		return
+	}
+
+	writeJSON(w, map[string]any{"models": models})
+}
+
+func (s *Server) handleInspect(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Path string `json:"path"`
+	}
+	if err := readJSON(r, &in); err != nil {
+		writeError(w, http.StatusBadRequest, err)
+		return
+	}
+
+	result, err := local.Inspect(settings.ExpandHome(in.Path))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err)
+		return
+	}
+
+	writeJSON(w, result)
+}
+
+// discovered is a model folder in the models directory.
+type discovered struct {
+	local.Found
+
+	// Provider is the settings entry for the folder, if customized.
+	Provider string `json:"provider,omitempty"`
+
+	// Served reports whether the gateway serves the folder with defaults.
+	Served bool `json:"served"`
+
+	Defaults settings.Local `json:"defaults"`
+}
+
+func (s *Server) discovered() map[string]any {
+	found := s.opts.Models.Scan()
+	current := s.opts.Settings.Get()
+	effective := local.WithDiscovered(current, found)
+
+	models := []discovered{}
+
+	for _, f := range found {
+		d := discovered{Found: f, Defaults: local.DefaultLocal(f)}
+
+		for _, p := range current.Providers {
+			if p.Type == settings.TypeLocal && p.Local != nil && filepath.Clean(p.Local.Path) == filepath.Clean(f.Path) {
+				d.Provider = p.ID
+			}
+		}
+
+		_, d.Served = effective.Provider(local.AutoID(f.Name))
+		models = append(models, d)
+	}
+
+	return map[string]any{"dir": s.opts.Models.Dir, "models": models}
+}
+
+func (s *Server) handleDiscovered(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, s.discovered())
+}
+
+func (s *Server) handleRescan(w http.ResponseWriter, r *http.Request) {
+	if err := s.opts.Apply(s.opts.Settings.Get()); err != nil {
+		writeError(w, http.StatusUnprocessableEntity, err)
+		return
+	}
+	writeJSON(w, s.discovered())
+}
+
+func (s *Server) handlePick(w http.ResponseWriter, r *http.Request) {
+	if s.opts.PickFolder == nil {
+		writeError(w, http.StatusNotImplemented, errors.New("folder picker unavailable"))
+		return
+	}
+
+	dir, err := s.opts.PickFolder("Choose a model folder")
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err)
+		return
+	}
+
+	writeJSON(w, map[string]string{"path": dir})
+}
+
+func (s *Server) handleLoad(w http.ResponseWriter, r *http.Request) {
+	if err := s.opts.Locals.Load(r.PathValue("model")); err != nil {
+		writeError(w, statusFor(err), err)
+		return
+	}
+	w.WriteHeader(http.StatusAccepted)
+}
+
+func (s *Server) handleUnload(w http.ResponseWriter, r *http.Request) {
+	if err := s.opts.Locals.Unload(r.PathValue("model")); err != nil {
+		writeError(w, statusFor(err), err)
+		return
+	}
+	w.WriteHeader(http.StatusAccepted)
+}
+
+func statusFor(err error) int {
+	switch {
+	case errors.Is(err, local.ErrUnknown):
+		return http.StatusNotFound
+	case errors.Is(err, local.ErrBusy):
+		return http.StatusConflict
+	}
+	return http.StatusInternalServerError
+}
+
+func (s *Server) handleActivity(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, map[string]any{
+		"records": s.opts.Activity.Recent(),
+		"totals":  s.opts.Activity.Totals(),
+	})
+}
+
+func (s *Server) handleClearActivity(w http.ResponseWriter, r *http.Request) {
+	s.opts.Activity.Clear()
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// handleUsage returns the usage of the last ?days=N days (default today).
+func (s *Server) handleUsage(w http.ResponseWriter, r *http.Request) {
+	days, _ := strconv.Atoi(r.URL.Query().Get("days"))
+	writeJSON(w, s.opts.Activity.Usage.Since(min(max(days, 1), activity.UsageDays)))
+}
+
+// handleWindow shows the app's window on a view: it opens one when none is
+// open and switches the open ones over.
+func (s *Server) handleWindow(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		View string `json:"view"`
+	}
+	if err := readJSON(r, &req); err != nil || !views[req.View] {
+		writeError(w, http.StatusBadRequest, errors.New("unknown view"))
+		return
+	}
+	if s.opts.ShowWindow == nil || s.opts.NewWindow == nil {
+		writeError(w, http.StatusNotImplemented, errors.New("no window"))
+		return
+	}
+
+	show := s.opts.ShowWindow
+	if req.View == "chat" {
+		show = s.opts.NewWindow
+	} else {
+		s.navigate(req.View)
+	}
+	if err := show(map[string]string{"view": req.View}); err != nil {
+		writeError(w, http.StatusInternalServerError, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// handleGateway gives the page's chat the API under /api/gateway/v1/...
+func (s *Server) handleGateway(w http.ResponseWriter, r *http.Request) {
+	s.opts.Gateway.ServeApp(w, r, s.opts.Settings.Get().Server.Token)
+}
+
+func (s *Server) handleQuit(w http.ResponseWriter, r *http.Request) {
+	if s.opts.Quit == nil {
+		writeError(w, http.StatusNotImplemented, errors.New("no window"))
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+	s.opts.Quit()
+}
+
+func (s *Server) navigate(view string) {
+	s.navMu.Lock()
+	defer s.navMu.Unlock()
+	for ch := range s.navs {
+		select {
+		case ch <- view:
+		default:
+		}
+	}
+}
+
+func (s *Server) subscribeNavigation() (<-chan string, func()) {
+	ch := make(chan string, 1)
+	s.navMu.Lock()
+	s.navs[ch] = struct{}{}
+	s.navMu.Unlock()
+	return ch, func() {
+		s.navMu.Lock()
+		delete(s.navs, ch)
+		s.navMu.Unlock()
+	}
+}
+
+// handleEvents streams "status", "models", "record", "usage" and "navigate"
+// server-sent events.
+func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
+	flusher, ok := w.(http.Flusher)
+	if !ok {
+		writeError(w, http.StatusInternalServerError, errors.New("streaming unsupported"))
+		return
+	}
+
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("X-Accel-Buffering", "no")
+
+	records, unsubscribe := s.opts.Activity.Subscribe()
+	defer unsubscribe()
+
+	navigation, stopNavigation := s.subscribeNavigation()
+	defer stopNavigation()
+
+	send := func(event string, v any) bool {
+		data, err := json.Marshal(v)
+		if err != nil {
+			return false
+		}
+		if _, err := fmt.Fprintf(w, "event: %s\ndata: %s\n\n", event, data); err != nil {
+			return false
+		}
+		flusher.Flush()
+		return true
+	}
+
+	// Take each change channel before its snapshot so no update is lost.
+	gatewayChanged := s.opts.Gateway.Changed()
+	send("status", s.opts.Gateway.Status())
+
+	modelsChanged := s.opts.Locals.Changed()
+	send("models", s.opts.Locals.Statuses())
+
+	ping := time.NewTicker(20 * time.Second)
+	defer ping.Stop()
+
+	for {
+		var ok bool
+
+		select {
+		case <-r.Context().Done():
+			return
+
+		case <-gatewayChanged:
+			gatewayChanged = s.opts.Gateway.Changed()
+			ok = send("status", s.opts.Gateway.Status())
+
+		case <-modelsChanged:
+			modelsChanged = s.opts.Locals.Changed()
+			ok = send("models", s.opts.Locals.Statuses())
+
+		case rec := <-records:
+			ok = send("record", map[string]any{"record": rec, "totals": s.opts.Activity.Totals()})
+			if ok && rec.State != activity.StateRunning {
+				ok = send("usage", s.opts.Activity.Usage.Since(1))
+			}
+
+		case view := <-navigation:
+			ok = send("navigate", view)
+
+		case <-ping.C:
+			_, err := fmt.Fprint(w, ": ping\n\n")
+			flusher.Flush()
+			ok = err == nil
+		}
+
+		if !ok {
+			return
+		}
+	}
+}
+
+// spa serves the built UI, answering unknown paths with index.html.
+func spa(ui fs.FS) http.Handler {
+	files := http.FileServerFS(ui)
+
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		name := strings.TrimPrefix(path.Clean(r.URL.Path), "/")
+		if name == "" {
+			name = "index.html"
+		}
+
+		if _, err := fs.Stat(ui, name); err != nil {
+			r = r.Clone(r.Context())
+			r.URL.Path = "/"
+		}
+
+		if strings.HasPrefix(name, "assets/") {
+			w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+		} else {
+			w.Header().Set("Cache-Control", "no-cache")
+		}
+
+		files.ServeHTTP(w, r)
+	})
+}
+
+func readJSON(r *http.Request, v any) error {
+	dec := json.NewDecoder(http.MaxBytesReader(nil, r.Body, 1<<20))
+	return dec.Decode(v)
+}
+
+func writeJSON(w http.ResponseWriter, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(v)
+}
+
+func writeError(w http.ResponseWriter, status int, err error) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	json.NewEncoder(w).Encode(map[string]string{"error": err.Error()})
+}

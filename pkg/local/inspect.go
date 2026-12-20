@@ -1,0 +1,135 @@
+package local
+
+import (
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"unicode"
+
+	engine "github.com/adrianliechti/wingman-engine"
+)
+
+// Inspection describes a checkpoint folder before it is added.
+type Inspection struct {
+	Path string `json:"path"`
+
+	Supported    bool   `json:"supported"`
+	Reason       string `json:"reason,omitempty"`
+	Architecture string `json:"architecture,omitempty"`
+
+	// SuggestedModel is a model ID derived from the folder name.
+	SuggestedModel string `json:"suggested_model"`
+
+	// Assistant is a matching Muse DFlash-2 folder next to the model.
+	Assistant string `json:"assistant,omitempty"`
+
+	// Predictor reports whether the checkpoint supports the built-in MTP head.
+	Predictor bool `json:"predictor"`
+
+	// Allowed weight settings for the architecture, the engine default first.
+	Bits []int `json:"bits"`
+
+	ContextLimit int `json:"context_limit,omitempty"`
+
+	// WeightBytes is the resident weight size by Bits option.
+	WeightBytes map[int]int64 `json:"weight_bytes"`
+
+	// Contexts are the offered context lengths with their KV cache size.
+	Contexts []ContextSize `json:"contexts"`
+
+	// AssistantBytes and PredictorBytes are the extra weights for
+	// speculative decoding.
+	AssistantBytes int64 `json:"assistant_bytes,omitempty"`
+	PredictorBytes int64 `json:"predictor_bytes,omitempty"`
+}
+
+// Inspect reads a checkpoint's headers without loading weights.
+func Inspect(dir string) (*Inspection, error) {
+	dir = filepath.Clean(strings.TrimSpace(dir))
+
+	info, err := os.Stat(dir)
+	if err != nil {
+		return nil, err
+	}
+	if !info.IsDir() {
+		return nil, errors.New("expected a folder")
+	}
+
+	if !exists(filepath.Join(dir, "config.json")) && !exists(filepath.Join(dir, "params.json")) {
+		return nil, errors.New("no config.json found: choose a Hugging Face model folder")
+	}
+
+	report, err := engine.Inspect(dir)
+	if err != nil {
+		return nil, fmt.Errorf("inspect: %w", err)
+	}
+
+	i := &Inspection{
+		Path:           dir,
+		Supported:      report.Supported,
+		Reason:         report.Reason,
+		Architecture:   report.Architecture,
+		SuggestedModel: SuggestModelID(filepath.Base(dir)),
+		ContextLimit:   report.ContextLimit,
+		WeightBytes: map[int]int64{
+			// Source precision keeps an on-disk embedding table out of memory.
+			0: report.SourceBytes - report.DiskEmbeddingBytes,
+			4: report.WeightBytes4,
+			8: report.WeightBytes8,
+		},
+		Contexts: contextSizes(report.ContextLimit, map[int]int64{
+			32: report.KVBytesAt4096,
+			8:  report.KVBytesAt4096Int8,
+			4:  report.KVBytesAt4096Int4,
+		}, report.KVBytesPerToken, windowedShare(dir)),
+	}
+
+	switch report.Architecture {
+	case "qwen4_moe":
+		i.Predictor = true
+		i.Bits = []int{4, 8, 0}
+	case "mistral5_nano":
+		// 4 keeps the shipped MXFP4/BF16 mix; 8 packs the dense layers.
+		i.Predictor = true
+		i.Bits = []int{4, 8}
+	case "inkling2_loop":
+		// Shipped NVFP4 and MXFP8 experts; MTP loads the DSpark predictor.
+		i.Predictor = exists(filepath.Join(dir, "mtp.safetensors"))
+		i.PredictorBytes = filesSize(dir, "mtp.safetensors")
+		i.Bits = []int{4}
+	case "muse_glimmer":
+		i.Bits = []int{4}
+		if a := dir + "-assistant"; exists(filepath.Join(a, "config.json")) {
+			i.Assistant = a
+			i.AssistantBytes = filesSize(a, "*.safetensors")
+		}
+	default:
+		i.Bits = []int{4, 8, 0}
+	}
+
+	return i, nil
+}
+
+// SuggestModelID turns a folder name into a lowercase model ID.
+func SuggestModelID(name string) string {
+	var b strings.Builder
+	dash := false
+	for _, r := range strings.ToLower(name) {
+		switch {
+		case unicode.IsLetter(r) || unicode.IsDigit(r) || r == '.' || r == '_':
+			b.WriteRune(r)
+			dash = false
+		case !dash && b.Len() > 0:
+			b.WriteRune('-')
+			dash = true
+		}
+	}
+	return strings.TrimRight(b.String(), "-")
+}
+
+func exists(path string) bool {
+	_, err := os.Stat(path)
+	return err == nil
+}

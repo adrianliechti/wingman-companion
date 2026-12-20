@@ -1,0 +1,6 @@
+/node_modules/
+/dist/
+/app/build/
+/app/rsrc_windows_*.syso
+.DS_Store
+/.task/

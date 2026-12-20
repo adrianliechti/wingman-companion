@@ -1,0 +1,193 @@
+package local
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+
+	"github.com/adrianliechti/wingman-desktop/pkg/settings"
+)
+
+// Contexts are the context lengths offered for local models, besides the
+// model's own limit.
+var Contexts = []int{8192, 16384, 32768, 65536, 131072, 262144, 524288, 1048576}
+
+// Memory reports this computer's physical memory and the share local models
+// may use.
+type Memory struct {
+	Total  int64 `json:"total"`
+	Budget int64 `json:"budget"`
+}
+
+// SystemMemory reports physical memory and the given percent of it as the
+// budget.
+func SystemMemory(percent int) Memory {
+	total := physicalMemory()
+	return Memory{Total: total, Budget: total / 100 * int64(percent)}
+}
+
+// ContextSize is one offered context length and the KV cache it reserves
+// by KV bits (32, 8, 4). The engine allocates the whole cache at load.
+type ContextSize struct {
+	Tokens  int           `json:"tokens"`
+	KVBytes map[int]int64 `json:"kv_bytes"`
+}
+
+// MemoryBytes estimates weights, KV cache and draft model for the options at
+// a context length. It covers what wingman-engine reports and excludes
+// activations and device overhead.
+func (i *Inspection) MemoryBytes(l settings.Local, tokens int) int64 {
+	bytes := i.WeightBytes[l.Bits]
+	if bytes == 0 {
+		bytes = i.WeightBytes[i.Bits[0]]
+	}
+	for _, c := range i.Contexts {
+		if c.Tokens >= tokens {
+			bytes += c.KVBytes[kvBits(l.KVBits)]
+			break
+		}
+	}
+	if l.Assistant != "" {
+		bytes += i.AssistantBytes
+	}
+	if l.MTP {
+		bytes += i.PredictorBytes
+	}
+	return bytes
+}
+
+// AutoContext is the longest offered context, up to the model's limit, whose
+// memory fits the budget, or the shortest when none does.
+func (i *Inspection) AutoContext(l settings.Local, budget int64) int {
+	if len(i.Contexts) == 0 {
+		return 0
+	}
+	best := i.Contexts[0].Tokens
+	for _, c := range i.Contexts {
+		if budget <= 0 {
+			// Unknown memory: a moderate default.
+			if c.Tokens <= 32768 {
+				best = c.Tokens
+			}
+			continue
+		}
+		if i.MemoryBytes(l, c.Tokens) <= budget {
+			best = c.Tokens
+		}
+	}
+	return best
+}
+
+// AutoContext inspects a model folder and picks its automatic context
+// length for a memory budget. Zero leaves the choice to the engine.
+func AutoContext(l settings.Local, budget int64) int {
+	i, err := Inspect(l.Path)
+	if err != nil || !i.Supported {
+		return 0
+	}
+	return i.AutoContext(l, budget)
+}
+
+func kvBits(bits int) int {
+	if bits == 8 || bits == 4 {
+		return bits
+	}
+	return 32
+}
+
+// contextSizes builds the offered context lengths from the engine's KV
+// estimate at 4,096 tokens (or the model limit, if smaller) and its bytes per
+// token. Past the sliding window only full-attention layers grow, so growth
+// leaves out the windowed share of the per-token bytes.
+func contextSizes(limit int, at map[int]int64, perToken int64, windowed float64) []ContextSize {
+	base := at[32]
+	if base == 0 || limit <= 0 {
+		return nil
+	}
+	baseTokens := min(limit, 4096)
+
+	growth := perToken
+	if hidden := int64(baseTokens)*perToken - base; hidden > 0 && windowed > 0 &&
+		float64(hidden) < float64(baseTokens)*windowed*float64(perToken) {
+		growth = int64(float64(perToken) * (1 - windowed))
+	}
+
+	var tokens []int
+	for _, n := range Contexts {
+		if n < limit {
+			tokens = append(tokens, n)
+		}
+	}
+	tokens = append(tokens, limit)
+
+	sizes := make([]ContextSize, 0, len(tokens))
+	for _, n := range tokens {
+		var fp32 float64
+		if n <= baseTokens {
+			fp32 = float64(base) * float64(n) / float64(baseTokens)
+		} else {
+			fp32 = float64(base) + float64(n-baseTokens)*float64(growth)
+		}
+
+		kv := map[int]int64{}
+		for _, bits := range []int{32, 8, 4} {
+			if at[bits] > 0 {
+				kv[bits] = int64(fp32 * float64(at[bits]) / float64(base))
+			}
+		}
+		sizes = append(sizes, ContextSize{Tokens: n, KVBytes: kv})
+	}
+	return sizes
+}
+
+// windowedShare is the fraction of KV layers that use sliding attention,
+// from the Hugging Face config's layer_types. Linear-attention layers keep
+// no KV cache and are not counted.
+func windowedShare(dir string) float64 {
+	data, err := os.ReadFile(filepath.Join(dir, "config.json"))
+	if err != nil {
+		return 0
+	}
+
+	type layers struct {
+		LayerTypes []string `json:"layer_types"`
+	}
+	var c struct {
+		layers
+		TextConfig *layers `json:"text_config"`
+	}
+	if json.Unmarshal(data, &c) != nil {
+		return 0
+	}
+
+	types := c.LayerTypes
+	if c.TextConfig != nil && len(c.TextConfig.LayerTypes) > 0 {
+		types = c.TextConfig.LayerTypes
+	}
+
+	var sliding, full int
+	for _, t := range types {
+		switch t {
+		case "sliding_attention":
+			sliding++
+		case "full_attention":
+			full++
+		}
+	}
+	if sliding+full == 0 {
+		return 0
+	}
+	return float64(sliding) / float64(sliding+full)
+}
+
+// filesSize sums the safetensors files in a folder.
+func filesSize(dir string, pattern string) int64 {
+	matches, _ := filepath.Glob(filepath.Join(dir, pattern))
+	var total int64
+	for _, m := range matches {
+		if info, err := os.Stat(m); err == nil {
+			total += info.Size()
+		}
+	}
+	return total
+}

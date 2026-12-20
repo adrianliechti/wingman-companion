@@ -1,0 +1,87 @@
+# yaml-language-server: $schema=https://taskfile.dev/schema.json
+
+version: '3'
+
+tasks:
+  default:
+    cmds:
+      - task --list
+
+  build:ui:
+    desc: Build the web UI assets into dist/
+    run: once
+    sources:
+      - index.html
+      - package.json
+      - vite.config.ts
+      - tsconfig*.json
+      - src/**/*
+    generates:
+      - dist/index.html
+    cmds:
+      - npm install
+      - npm run build
+
+  build:app:
+    desc: Build the desktop app for this platform (Wingman.app / Wingman.exe) from app/appicon.png
+    deps: [build:ui]
+    cmds:
+      - go tool appbundle -name Wingman -id com.adrianliechti.wingman -description "Wingman - Local and cloud models behind one API" -company "Adrian Liechti" -copyright "© Adrian Liechti" -package ./app
+
+  run:
+    desc: Build and start the desktop app with web inspection enabled (logs stay in this terminal)
+    deps: [build:app]
+    env:
+      WINGMAN_DEBUG: '1'
+    cmds:
+      - cmd: app/build/bin/Wingman.app/Contents/MacOS/Wingman
+        platforms: [darwin]
+      - cmd: app/build/bin/Wingman.exe
+        platforms: [windows]
+
+  run:server:
+    desc: Run the gateway without a window and serve the UI API on 127.0.0.1:4243 (pair with run:client)
+    deps: [build:ui]
+    cmds:
+      - go run ./cmd/wingmand -ui 127.0.0.1:4243
+
+  run:client:
+    desc: Run the web UI dev server on http://localhost:5173 against run:server
+    cmds:
+      - npm run dev
+
+  test:
+    desc: Run the Go tests and type-check the UI
+    deps: [build:ui]
+    cmds:
+      - go test -race ./...
+      - npx tsc -b
+
+  install:
+    desc: Build and install the desktop app (macOS /Applications, Windows Start Menu), then start it
+    deps: [build:app]
+    cmds:
+      - task: install:darwin
+      - task: install:windows
+
+  install:darwin:
+    internal: true
+    platforms: [darwin]
+    vars:
+      APP: /Applications/Wingman.app
+    cmds:
+      # Quit a running copy first: it saves usage and unloads models on the way out.
+      - |
+        if pgrep -qf "{{.APP}}/Contents/MacOS/Wingman"; then
+          osascript -e 'quit app id "com.adrianliechti.wingman"' || pkill -f "{{.APP}}/Contents/MacOS/Wingman"
+          for i in $(seq 50); do pgrep -qf "{{.APP}}/Contents/MacOS/Wingman" || break; sleep 0.2; done
+        fi
+      - rm -rf "{{.APP}}"
+      - cp -R app/build/bin/Wingman.app "{{.APP}}"
+      - open "{{.APP}}"
+
+  install:windows:
+    internal: true
+    platforms: [windows]
+    cmds:
+      - powershell -NoProfile -ExecutionPolicy Bypass -File scripts/install.ps1

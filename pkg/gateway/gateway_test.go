@@ -1,0 +1,321 @@
+package gateway
+
+import (
+	"context"
+	"encoding/json"
+	"io"
+	"iter"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/adrianliechti/wingman-desktop/pkg/activity"
+	"github.com/adrianliechti/wingman-desktop/pkg/local"
+	"github.com/adrianliechti/wingman-desktop/pkg/settings"
+	engine "github.com/adrianliechti/wingman-engine"
+)
+
+type fakeEngine struct{}
+
+func (fakeEngine) Generate(ctx context.Context, r engine.Request) iter.Seq2[engine.Chunk, error] {
+	return func(yield func(engine.Chunk, error) bool) {
+		if !yield(engine.Chunk{Text: "Hello from local"}, nil) {
+			return
+		}
+		yield(engine.Chunk{Finish: engine.EndTurn, InputTokens: 12, OutputTokens: 4, CachedTokens: 2}, nil)
+	}
+}
+
+func (fakeEngine) StreamsThinking() bool { return false }
+func (fakeEngine) Close()                {}
+
+func newTestGateway(t *testing.T, s settings.Settings) (*Gateway, *activity.Hub, string) {
+	t.Helper()
+
+	hub := activity.New(100)
+	locals := local.NewManager(func(string, engine.Options) (local.Engine, error) { return fakeEngine{}, nil })
+	g := New(hub, locals)
+
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		g.Close(ctx)
+		locals.Close(ctx)
+	})
+
+	s.Normalize()
+	if err := s.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	if err := g.Apply(s); err != nil {
+		t.Fatal(err)
+	}
+
+	st := g.Status()
+	if !st.Listening {
+		t.Fatalf("not listening: %s", st.Error)
+	}
+
+	return g, hub, strings.TrimSuffix(st.URL, "/v1")
+}
+
+func testSettings() settings.Settings {
+	return settings.Settings{
+		Server: settings.Server{Address: "127.0.0.1:0"},
+		Engine: settings.Engine{MaxLoaded: 1},
+		Providers: []settings.Provider{
+			{Type: settings.TypeLocal, Local: &settings.Local{Model: "tiny", Path: "/models/tiny", Bits: 4, IdleTimeout: 300}},
+			{Type: settings.TypeOpenAI, Token: "sk-test-123", Models: []string{"gpt-6-luna", "text-embedding-3-small", "custom-thing"}},
+			{Type: settings.TypeAnthropic, Token: "sk-ant-test", Models: []string{"claude-opus-5-5"}},
+			{Type: settings.TypeGemini, Token: "AIza-test", Models: []string{"gemini-4-neon"}, Disabled: true},
+		},
+	}
+}
+
+func do(t *testing.T, method, url, body string, header map[string]string) (*http.Response, string) {
+	t.Helper()
+	req, err := http.NewRequestWithContext(t.Context(), method, url, strings.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if body != "" {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	for k, v := range header {
+		if k == "Host" {
+			req.Host = v
+			continue
+		}
+		req.Header.Set(k, v)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	data, _ := io.ReadAll(resp.Body)
+	return resp, string(data)
+}
+
+func TestModelsListsRemoteAndLocal(t *testing.T) {
+	_, _, base := newTestGateway(t, testSettings())
+
+	resp, body := do(t, "GET", base+"/v1/models", "", nil)
+	if resp.StatusCode != 200 {
+		t.Fatalf("status %d: %s", resp.StatusCode, body)
+	}
+
+	var list struct {
+		Data []struct {
+			ID string `json:"id"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal([]byte(body), &list); err != nil {
+		t.Fatal(err)
+	}
+
+	var ids []string
+	for _, m := range list.Data {
+		ids = append(ids, m.ID)
+	}
+
+	for _, want := range []string{"tiny", "gpt-6-luna", "text-embedding-3-small", "custom-thing", "claude-opus-5-5"} {
+		if !slices.Contains(ids, want) {
+			t.Errorf("missing %s in %v", want, ids)
+		}
+	}
+	if slices.Contains(ids, "gemini-4-neon") {
+		t.Errorf("disabled provider listed: %v", ids)
+	}
+}
+
+func TestLocalChatCompletionIsRecorded(t *testing.T) {
+	_, hub, base := newTestGateway(t, testSettings())
+
+	resp, body := do(t, "POST", base+"/v1/chat/completions",
+		`{"model":"tiny","messages":[{"role":"user","content":"Hi"}]}`,
+		map[string]string{"User-Agent": "OpenAI/Python 2.1.0"})
+	if resp.StatusCode != 200 {
+		t.Fatalf("status %d: %s", resp.StatusCode, body)
+	}
+	if !strings.Contains(body, "Hello from local") {
+		t.Fatalf("body: %s", body)
+	}
+
+	records := hub.Recent()
+	if len(records) != 1 {
+		t.Fatalf("records: %+v", records)
+	}
+
+	r := records[0]
+	if r.Model != "tiny" || r.Provider != "Local" || r.State != activity.StateDone || r.Status != 200 {
+		t.Fatalf("record: %+v", r)
+	}
+	if r.InputTokens != 12 || r.OutputTokens != 4 || r.CachedTokens != 2 {
+		t.Fatalf("tokens: %+v", r)
+	}
+	if r.Client != "OpenAI/Python" || r.API != "openai" {
+		t.Fatalf("client/api: %+v", r)
+	}
+}
+
+func TestStreamingChatCompletion(t *testing.T) {
+	_, hub, base := newTestGateway(t, testSettings())
+
+	resp, body := do(t, "POST", base+"/v1/chat/completions",
+		`{"model":"tiny","stream":true,"messages":[{"role":"user","content":"Hi"}]}`, nil)
+	if resp.StatusCode != 200 {
+		t.Fatalf("status %d: %s", resp.StatusCode, body)
+	}
+	if !strings.Contains(body, "data: ") || !strings.Contains(body, "Hello from local") {
+		t.Fatalf("body: %s", body)
+	}
+
+	r := hub.Recent()[0]
+	if !r.Stream || r.State != activity.StateDone || r.FirstTokenMs <= 0 {
+		t.Fatalf("record: %+v", r)
+	}
+}
+
+func TestAnthropicMessagesToLocalModel(t *testing.T) {
+	_, hub, base := newTestGateway(t, testSettings())
+
+	resp, body := do(t, "POST", base+"/v1/messages",
+		`{"model":"tiny","max_tokens":32,"messages":[{"role":"user","content":"Hi"}]}`,
+		map[string]string{"anthropic-version": "2023-06-01"})
+	if resp.StatusCode != 200 {
+		t.Fatalf("status %d: %s", resp.StatusCode, body)
+	}
+	if !strings.Contains(body, "Hello from local") {
+		t.Fatalf("body: %s", body)
+	}
+	if r := hub.Recent()[0]; r.API != "anthropic" || r.Model != "tiny" {
+		t.Fatalf("record: %+v", r)
+	}
+}
+
+func TestUnknownModelIsAnError(t *testing.T) {
+	_, hub, base := newTestGateway(t, testSettings())
+
+	resp, _ := do(t, "POST", base+"/v1/chat/completions",
+		`{"model":"nope","messages":[{"role":"user","content":"Hi"}]}`, nil)
+	if resp.StatusCode < 400 {
+		t.Fatalf("status %d", resp.StatusCode)
+	}
+
+	r := hub.Recent()[0]
+	if r.State != activity.StateError || r.Model != "nope" || r.Error == "" {
+		t.Fatalf("record: %+v", r)
+	}
+}
+
+func TestRejectsForeignOriginsAndRebinding(t *testing.T) {
+	_, _, base := newTestGateway(t, testSettings())
+
+	if resp, _ := do(t, "GET", base+"/v1/models", "", map[string]string{"Origin": "https://evil.example"}); resp.StatusCode != 403 {
+		t.Fatalf("foreign origin: %d", resp.StatusCode)
+	}
+	if resp, _ := do(t, "GET", base+"/v1/models", "", map[string]string{"Origin": "http://localhost:3000"}); resp.StatusCode != 200 {
+		t.Fatalf("local origin: %d", resp.StatusCode)
+	}
+	if resp, _ := do(t, "GET", base+"/v1/models", "", map[string]string{"Host": "evil.example:4242"}); resp.StatusCode != 403 {
+		t.Fatalf("rebinding host: %d", resp.StatusCode)
+	}
+	if resp, body := do(t, "GET", base+"/", "", nil); resp.StatusCode != 200 || !strings.Contains(body, "running") {
+		t.Fatalf("root: %d %s", resp.StatusCode, body)
+	}
+}
+
+func TestServerToken(t *testing.T) {
+	s := testSettings()
+	s.Server.Token = "secret-token"
+	_, _, base := newTestGateway(t, s)
+
+	if resp, _ := do(t, "GET", base+"/v1/models", "", nil); resp.StatusCode != 401 {
+		t.Fatalf("without token: %d", resp.StatusCode)
+	}
+
+	auth := map[string]string{"Authorization": "Bearer secret-token", "Origin": "https://app.example"}
+	if resp, body := do(t, "GET", base+"/v1/models", "", auth); resp.StatusCode != 200 {
+		t.Fatalf("with token: %d %s", resp.StatusCode, body)
+	}
+
+	// Anthropic and Gemini clients send the key in their own headers.
+	for _, header := range []string{"x-api-key", "x-goog-api-key"} {
+		if resp, body := do(t, "GET", base+"/v1/models", "", map[string]string{header: "secret-token"}); resp.StatusCode != 200 {
+			t.Fatalf("%s: %d %s", header, resp.StatusCode, body)
+		}
+	}
+	if resp, body := do(t, "GET", base+"/v1/models?key=secret-token", "", nil); resp.StatusCode != 200 {
+		t.Fatalf("key parameter: %d %s", resp.StatusCode, body)
+	}
+	if resp, _ := do(t, "GET", base+"/v1/models", "", map[string]string{"x-api-key": "wrong"}); resp.StatusCode != 401 {
+		t.Fatalf("wrong key: %d", resp.StatusCode)
+	}
+}
+
+func TestApplyKeepsServingAndChangesAddress(t *testing.T) {
+	g, _, base := newTestGateway(t, testSettings())
+
+	s := testSettings()
+	s.Providers = s.Providers[:1]
+	s.Normalize()
+	if err := g.Apply(s); err != nil {
+		t.Fatal(err)
+	}
+
+	// Same address: the listener is reused and the new configuration served.
+	resp, body := do(t, "GET", base+"/v1/models", "", nil)
+	if resp.StatusCode != 200 || strings.Contains(body, "gpt-6-luna") || !strings.Contains(body, "tiny") {
+		t.Fatalf("after apply: %d %s", resp.StatusCode, body)
+	}
+
+	if len(g.Status().Models) != 1 {
+		t.Fatalf("models: %+v", g.Status().Models)
+	}
+}
+
+func TestParseConfigTypes(t *testing.T) {
+	s := testSettings()
+	s.Normalize()
+
+	cfg, err := parseConfig(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cfg.Close()
+
+	if _, err := cfg.Completer("gpt-6-luna"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cfg.Completer("custom-thing"); err != nil {
+		t.Fatalf("unknown IDs should be completers: %v", err)
+	}
+	if _, err := cfg.Embedder("text-embedding-3-small"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestServeAppSkipsTheOriginAndSendsTheToken(t *testing.T) {
+	s := testSettings()
+	s.Server.Token = "secret-token"
+	g, _, _ := newTestGateway(t, s)
+
+	serve := func(token string) int {
+		req := httptest.NewRequestWithContext(t.Context(), "GET", "/v1/models", nil)
+		req.Header.Set("Origin", "wails://wingman")
+		rec := httptest.NewRecorder()
+		g.ServeApp(rec, req, token)
+		return rec.Code
+	}
+
+	if code := serve("secret-token"); code != 200 {
+		t.Fatalf("app page: %d", code)
+	}
+	if code := serve("wrong"); code != 401 {
+		t.Fatalf("wrong token: %d", code)
+	}
+}

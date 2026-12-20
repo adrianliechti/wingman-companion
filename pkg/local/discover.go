@@ -1,0 +1,213 @@
+package local
+
+import (
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/adrianliechti/wingman-desktop/pkg/settings"
+)
+
+// Found is a model folder discovered in the models directory.
+type Found struct {
+	Inspection
+
+	Name  string `json:"name"` // folder name
+	Error string `json:"error,omitempty"`
+}
+
+// Scanner finds model folders in a directory. Inspections are cached until
+// a folder's config changes.
+type Scanner struct {
+	Dir string
+
+	mu    sync.Mutex
+	cache map[string]scanEntry
+}
+
+type scanEntry struct {
+	sig   signature
+	found Found
+}
+
+// signature changes whenever a file in the folder is added, removed or
+// written, so a folder that is still being copied is inspected again.
+type signature struct {
+	files int
+	size  int64
+	mod   time.Time
+}
+
+func NewScanner(dir string) *Scanner {
+	return &Scanner{Dir: dir, cache: map[string]scanEntry{}}
+}
+
+// Scan lists the model folders, sorted by name. Muse DFlash-2 assistant
+// folders ("<model>-assistant") belong to their model and are skipped.
+func (s *Scanner) Scan() []Found {
+	entries, err := os.ReadDir(s.Dir)
+	if err != nil {
+		return nil
+	}
+
+	names := map[string]bool{}
+	for _, e := range entries {
+		if isDir(s.Dir, e) {
+			names[e.Name()] = true
+		}
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	var result []Found
+	seen := map[string]bool{}
+
+	for _, e := range entries {
+		name := e.Name()
+		if !names[name] || strings.HasPrefix(name, ".") {
+			continue
+		}
+		if base, ok := strings.CutSuffix(name, "-assistant"); ok && names[base] {
+			continue
+		}
+
+		dir := filepath.Join(s.Dir, name)
+		sig, ok := folderSignature(dir)
+		if !ok {
+			continue
+		}
+		seen[dir] = true
+
+		if c, ok := s.cache[dir]; ok && c.sig == sig {
+			result = append(result, c.found)
+			continue
+		}
+
+		f := Found{Name: name}
+		if i, err := Inspect(dir); err != nil {
+			f.Path = dir
+			f.SuggestedModel = SuggestModelID(name)
+			f.Error = err.Error()
+		} else {
+			f.Inspection = *i
+		}
+
+		s.cache[dir] = scanEntry{sig: sig, found: f}
+		result = append(result, f)
+	}
+
+	for dir := range s.cache {
+		if !seen[dir] {
+			delete(s.cache, dir)
+		}
+	}
+
+	slices.SortFunc(result, func(a, b Found) int { return strings.Compare(a.Name, b.Name) })
+	return result
+}
+
+// isDir follows symlinks, so linked model folders are found too.
+func isDir(dir string, e os.DirEntry) bool {
+	if e.IsDir() {
+		return true
+	}
+	if e.Type()&os.ModeSymlink == 0 {
+		return false
+	}
+	info, err := os.Stat(filepath.Join(dir, e.Name()))
+	return err == nil && info.IsDir()
+}
+
+// folderSignature reports false for folders without a model config.
+func folderSignature(dir string) (signature, bool) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return signature{}, false
+	}
+
+	var sig signature
+	config := false
+
+	for _, e := range entries {
+		if e.Name() == "config.json" || e.Name() == "params.json" {
+			config = true
+		}
+		info, err := e.Info()
+		if err != nil || info.IsDir() {
+			continue
+		}
+		sig.files++
+		sig.size += info.Size()
+		if info.ModTime().After(sig.mod) {
+			sig.mod = info.ModTime()
+		}
+	}
+
+	return sig, config
+}
+
+// AutoID is the provider ID of a model served from the models directory
+// without an entry in the settings.
+func AutoID(name string) string {
+	return "auto-" + name
+}
+
+// DefaultLocal serves a discovered model with wingman-engine's defaults:
+// 4-bit weights (the shipped weights for Muse, Mistral and Inkling), FP32
+// KV cache, the engine's default context and no speculative decoding, on the
+// platform's GPU. It is unloaded after five idle minutes.
+func DefaultLocal(f Found) settings.Local {
+	return settings.Local{
+		Model:        f.SuggestedModel,
+		Path:         f.Path,
+		Architecture: f.Architecture,
+		Backend:      settings.DefaultBackend(),
+		Bits:         4,
+		KVBits:       32,
+		IdleTimeout:  DefaultIdleTimeout,
+	}
+}
+
+// DefaultIdleTimeout unloads idle models after five minutes, like Ollama.
+const DefaultIdleTimeout = 300
+
+// WithDiscovered adds the supported models of the models directory that
+// the settings neither configure (by folder) nor shadow (by model ID).
+// A configured but disabled folder stays hidden.
+func WithDiscovered(s settings.Settings, found []Found) settings.Settings {
+	s = s.Clone()
+
+	paths := map[string]bool{}
+	ids := map[string]bool{}
+
+	for _, p := range s.Providers {
+		if p.Type == settings.TypeLocal && p.Local != nil {
+			paths[filepath.Clean(p.Local.Path)] = true
+		}
+		if !p.Disabled {
+			for _, id := range p.ModelIDs() {
+				ids[id] = true
+			}
+		}
+	}
+
+	for _, f := range found {
+		if !f.Supported || f.SuggestedModel == "" || paths[filepath.Clean(f.Path)] || ids[f.SuggestedModel] {
+			continue
+		}
+		ids[f.SuggestedModel] = true
+
+		l := DefaultLocal(f)
+		s.Providers = append(s.Providers, settings.Provider{
+			ID:    AutoID(f.Name),
+			Type:  settings.TypeLocal,
+			Local: &l,
+		})
+	}
+
+	return s
+}
