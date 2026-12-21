@@ -12,8 +12,9 @@ OpenAI, Anthropic and Gemini compatible API, like Ollama or LM Studio.
 - **Cloud providers** (OpenAI, Anthropic, Gemini) are added with an API key; you
   pick which of the account's models to expose. The latest generation is
   offered and selected by default: the newest model of each current family
-  (OpenAI Astra, Sol, Terra, Luna; Claude Fable, Opus, Sonnet, Haiku; Gemini
-  Carbon, Neon, Helium), so new releases appear without an app update. The
+  (OpenAI Astra, Sol, Terra, Luna, Realtime, Realtime Whisper, Live Transcribe,
+  Transcribe; Claude Fable, Opus, Sonnet, Haiku; Gemini Carbon, Neon, Helium,
+  Live), so new releases appear without an app update. The
   family whitelist is in `pkg/catalog/latest.go`; every other model is one
   click away.
 - **Activity** shows every request live: model, provider, endpoint, status,

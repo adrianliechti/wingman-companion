@@ -19,16 +19,24 @@ type family struct {
 	match *regexp.Regexp
 }
 
-// families is the whitelist of current model lines per provider, most
-// capable first. Sources: developers.openai.com/api/docs/models,
-// platform.claude.com/docs/en/about-claude/models/overview and
-// aistudio.google.com/docs/models (December 2026).
+// families is the whitelist of current model lines per provider: chat
+// models, most capable first, then voice models. Only voice models the
+// gateway can serve are listed: gpt-live runs on OpenAI's separate Live
+// sessions API. Sources: developers.openai.com/api/docs/models,
+// platform.claude.com/docs/en/about-claude/models/overview,
+// aistudio.google.com/docs/models and aistudio.google.com/docs/live-api
+// (December 2026).
 var families = map[settings.ProviderType][]family{
 	settings.TypeOpenAI: {
 		openAI("astra"), // flagship for the hardest projects
 		openAI("sol"),   // everyday work, coding and agents
 		openAI("terra"), // fast: visual reasoning, computer use, writing
 		openAI("luna"),  // most efficient, high volume
+
+		openAIVoice("realtime"),         // speech-to-speech voice agents
+		openAIVoice("realtime-whisper"), // streaming transcription
+		openAIVoice("live-transcribe"),  // low-latency transcription
+		openAIVoice("transcribe"),       // transcription of recorded audio
 	},
 	settings.TypeAnthropic: {
 		anthropic("fable"),  // demanding reasoning, long-horizon agents
@@ -40,12 +48,19 @@ var families = map[settings.ProviderType][]family{
 		gemini("carbon"), // strongest reasoning
 		gemini("neon"),   // frontier intelligence, fast
 		gemini("helium"), // high volume, subagents
+
+		gemini("live"), // Live API voice agents
 	},
 }
 
 // gpt-6.3-astra
 func openAI(name string) family {
 	return family{name, regexp.MustCompile(`^gpt-(\d+(?:\.\d+)*)-(` + name + `)$`)}
+}
+
+// gpt-realtime-2.1, gpt-transcribe: voice models put the version last.
+func openAIVoice(name string) family {
+	return family{name, regexp.MustCompile(`^gpt-(` + name + `)(?:-(\d+(?:\.\d+)*))?$`)}
 }
 
 // claude-opus-5-5, claude-opus-6
