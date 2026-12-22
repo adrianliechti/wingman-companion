@@ -1,6 +1,6 @@
 // Package local serves wingman-engine checkpoints on demand, like Ollama or
 // LM Studio. Language models can stay loaded between requests. Image
-// generators hold a slot only while processing requests.
+// generators reserve memory only while processing requests.
 package local
 
 import (
@@ -52,6 +52,7 @@ type Config struct {
 	Options         engine.Options
 	Vision          bool
 	ImageGeneration bool
+	MemoryBytes     int64 // estimated weights and context cache, zero if unknown
 
 	// IdleTimeout unloads the model after this long without requests;
 	// zero keeps it loaded.
@@ -68,7 +69,8 @@ type Status struct {
 	State State  `json:"state"`
 	Error string `json:"error,omitempty"`
 
-	Backend string `json:"backend,omitempty"`
+	Backend     string `json:"backend,omitempty"`
+	MemoryBytes int64  `json:"memory_bytes,omitempty"`
 
 	// Active counts requests currently using the model.
 	Active int `json:"active"`
@@ -92,13 +94,13 @@ type Manager struct {
 	open Opener
 	now  func() time.Time
 
-	mu        sync.Mutex
-	order     []string
-	models    map[string]*Model
-	retiring  []*Model // removed or reconfigured, still holding memory
-	maxLoaded int
-	changed   chan struct{}
-	closed    bool
+	mu       sync.Mutex
+	order    []string
+	models   map[string]*Model
+	retiring []*Model // removed or reconfigured, still holding memory
+	budget   int64
+	changed  chan struct{}
+	closed   bool
 
 	stop chan struct{}
 	done chan struct{}
@@ -112,13 +114,12 @@ func NewManager(open Opener) *Manager {
 	}
 
 	m := &Manager{
-		open:      open,
-		now:       time.Now,
-		models:    map[string]*Model{},
-		maxLoaded: 1,
-		changed:   make(chan struct{}),
-		stop:      make(chan struct{}),
-		done:      make(chan struct{}),
+		open:    open,
+		now:     time.Now,
+		models:  map[string]*Model{},
+		changed: make(chan struct{}),
+		stop:    make(chan struct{}),
+		done:    make(chan struct{}),
 	}
 
 	go m.reap()
@@ -138,13 +139,14 @@ func (m *Manager) notifyLocked() {
 	m.changed = make(chan struct{})
 }
 
-// Sync replaces the model set. Unchanged models keep their loaded engine;
-// reconfigured and removed ones are released once idle.
-func (m *Manager) Sync(maxLoaded int, configs []Config) {
+// Sync replaces the model set and memory budget in bytes. Reconfigured
+// and removed models are released once idle.
+func (m *Manager) Sync(budget int64, configs []Config) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	m.maxLoaded = maxLoaded
+	// With unknown physical memory, give each model the whole budget.
+	m.budget = max(1, budget)
 
 	next := map[string]*Model{}
 	order := make([]string, 0, len(configs))
@@ -156,10 +158,9 @@ func (m *Manager) Sync(maxLoaded int, configs []Config) {
 		order = append(order, cfg.Model)
 
 		if cur, ok := m.models[cfg.Model]; ok && sameEngine(cur.cfg, cfg) {
-			// A loaded engine keeps its context; the next load sizes it for
-			// the current memory budget.
 			cur.cfg.IdleTimeout = cfg.IdleTimeout
 			cur.cfg.AutoContext = cfg.AutoContext
+			cur.cfg.MemoryBytes = cfg.MemoryBytes
 			next[cfg.Model] = cur
 			continue
 		}
@@ -181,6 +182,7 @@ func (m *Manager) Sync(maxLoaded int, configs []Config) {
 
 	m.models = next
 	m.order = order
+	m.makeRoomLocked(0)
 	m.notifyLocked()
 }
 
@@ -255,7 +257,7 @@ func (m *Manager) Unload(id string) error {
 
 	switch lm.state {
 	case StateReady:
-		if lm.refs > 0 {
+		if lm.busyLocked() {
 			return ErrBusy
 		}
 		m.unloadLocked(lm)
@@ -320,7 +322,7 @@ func (m *Manager) reap() {
 		m.mu.Lock()
 		now := m.now()
 		for _, lm := range m.models {
-			if lm.state == StateReady && lm.refs == 0 && lm.cfg.IdleTimeout > 0 && now.Sub(lm.lastUsed) >= lm.cfg.IdleTimeout {
+			if lm.state == StateReady && !lm.busyLocked() && lm.cfg.IdleTimeout > 0 && now.Sub(lm.lastUsed) >= lm.cfg.IdleTimeout {
 				slog.Info("unloading idle model", "model", lm.cfg.Model)
 				m.unloadLocked(lm)
 			}
@@ -329,25 +331,66 @@ func (m *Manager) reap() {
 	}
 }
 
-// residentLocked counts models that hold, or are about to hold, memory.
-func (m *Manager) residentLocked() int {
-	n := 0
+// Models with unknown estimates or larger than the budget run alone. Even
+// an oversized model can make progress once the other engines have closed.
+func (lm *Model) reservationLocked() int64 {
+	if n := lm.cfg.MemoryBytes; n > 0 {
+		return min(n, lm.m.budget)
+	}
+	return lm.m.budget
+}
+
+// makeRoomLocked evicts only enough idle models to fit the request. Close
+// is asynchronous: count those bytes until the engine actually releases
+// them, without evicting more models on each intervening state change.
+// A zero request trims idle models after a budget reduction.
+func (m *Manager) makeRoomLocked(need int64) bool {
+	free := m.budget
+	var releasing, idle int64
 	for _, lm := range m.models {
 		switch lm.state {
 		case StateLoading, StateReady, StateUnloading:
-			n++
+			n := lm.reservationLocked()
+			free -= n
+			if lm.state == StateUnloading {
+				releasing += n
+			} else if lm.state == StateReady && !lm.busyLocked() {
+				idle += n
+			}
 		}
 	}
-	// Retired models are no longer listed but still hold memory until their
-	// engine is closed.
-	return n + len(m.retiring)
+	for _, lm := range m.retiring {
+		n := lm.reservationLocked()
+		free -= n
+		if lm.state == StateUnloading {
+			releasing += n
+		}
+	}
+	if free >= need {
+		return true
+	}
+	// If active requests alone would prevent this load, wait for them
+	// without disturbing reusable idle models.
+	if need > 0 && free+releasing+idle < need {
+		return false
+	}
+	for free+releasing < need {
+		victim := m.idleVictimLocked()
+		if victim == nil {
+			break
+		}
+		releasing += victim.reservationLocked()
+		slog.Info("freeing memory", "model", victim.cfg.Model)
+		m.unloadLocked(victim)
+	}
+	return false
 }
 
 // idleVictimLocked picks the least recently used idle model to evict.
-func (m *Manager) idleVictimLocked(except *Model) *Model {
+func (m *Manager) idleVictimLocked() *Model {
 	var victim *Model
 	for _, lm := range m.models {
-		if lm == except || lm.state != StateReady || lm.refs > 0 {
+		if lm.state != StateReady || lm.busyLocked() {
 			continue
 		}
 		if victim == nil || lm.lastUsed.Before(victim.lastUsed) {
@@ -452,7 +495,7 @@ type loadAttempt struct {
 }
 
 // Model is a configured local checkpoint, registered as either a completer
-// or a renderer. Both share the same resident model limit.
+// or a renderer. Both share the same memory budget.
 type Model struct {
 	m        *Manager
 	cfg      Config
@@ -463,12 +506,15 @@ type Model struct {
 	engine   Engine
 	attempt  *loadAttempt
 	refs     int
+	waiters  int // requests awaiting this load, before they can take a reference
 	removed  bool
 	lastUsed time.Time
 	loadedAt time.Time
 	loadTime time.Duration
 	context  int
 }
+
+func (lm *Model) busyLocked() bool { return lm.refs > 0 || lm.waiters > 0 }
 
 var _ provider.Completer = (*Model)(nil)
 var _ provider.Renderer = (*Model)(nil)
@@ -510,7 +556,7 @@ func (lm *Model) Render(ctx context.Context, prompt string, opts *provider.Rende
 	return lm.renderer.Render(ctx, prompt, opts)
 }
 
-// acquire reserves a resident slot and loads the engine if needed. It
+// acquire reserves memory and loads the engine if needed. It
 // cannot be unloaded while a request holds a reference.
 func (lm *Model) acquire(ctx context.Context) error {
 	m := lm.m
@@ -537,7 +583,14 @@ func (lm *Model) acquire(ctx context.Context) error {
 
 		case StateLoading:
 			waited = lm.attempt
-			if err := m.waitLocked(ctx, waited.done); err != nil {
+			lm.waiters++
+			err := m.waitLocked(ctx, waited.done)
+			lm.waiters--
+			if lm.waiters == 0 && lm.state == StateReady {
+				// An interrupted waiter can leave a just-loaded engine idle.
+				m.notifyLocked()
+			}
+			if err != nil {
 				return err
 			}
 			if waited.err != nil {
@@ -554,11 +607,7 @@ func (lm *Model) acquire(ctx context.Context) error {
 			fallthrough
 
 		case StateUnloaded:
-			if m.maxLoaded > 0 && m.residentLocked() >= m.maxLoaded {
-				if victim := m.idleVictimLocked(lm); victim != nil {
-					slog.Info("evicting idle model", "model", victim.cfg.Model, "for", lm.cfg.Model)
-					m.unloadLocked(victim)
-				}
+			if !m.makeRoomLocked(lm.reservationLocked()) {
 				if err := m.waitLocked(ctx, m.changed); err != nil {
 					return err
 				}
@@ -610,6 +659,9 @@ func (lm *Model) release() {
 		return
 	}
 
+	if lm.refs == 0 {
+		m.makeRoomLocked(0)
+	}
 	m.notifyLocked()
 }
 
@@ -619,6 +671,7 @@ func (lm *Model) statusLocked() Status {
 		Path:        lm.cfg.Path,
 		State:       lm.state,
 		Backend:     lm.cfg.Options.Backend,
+		MemoryBytes: lm.cfg.MemoryBytes,
 		Active:      lm.refs,
 		IdleTimeout: lm.cfg.IdleTimeout.Seconds(),
 	}

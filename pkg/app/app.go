@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/adrianliechti/wingman-desktop/pkg/activity"
+	"github.com/adrianliechti/wingman-desktop/pkg/download"
 	"github.com/adrianliechti/wingman-desktop/pkg/gateway"
 	"github.com/adrianliechti/wingman-desktop/pkg/local"
 	"github.com/adrianliechti/wingman-desktop/pkg/server"
@@ -37,18 +38,19 @@ type Options struct {
 }
 
 type App struct {
-	Settings *settings.Store
-	Activity *activity.Hub
-	Locals   *local.Manager
-	Gateway  *gateway.Gateway
-	Models   *local.Scanner
+	Settings  *settings.Store
+	Activity  *activity.Hub
+	Locals    *local.Manager
+	Gateway   *gateway.Gateway
+	Models    *local.Scanner
+	Downloads *download.Manager
 
 	// UI is the desktop UI's backend and assets.
 	UI *server.Server
 
 	mu       sync.Mutex
 	scanned  string // fingerprint of the last applied scan
-	stop     chan struct{}
+	stop     context.CancelFunc
 	watching sync.WaitGroup
 }
 
@@ -80,16 +82,18 @@ func Start(opts Options) (*App, error) {
 		return nil, err
 	}
 
+	ctx, stop := context.WithCancel(context.Background())
 	a := &App{
 		Settings: store,
 		Activity: activity.New(500),
 		Locals:   local.NewManager(nil),
 		Models:   local.NewScanner(modelsDir),
-		stop:     make(chan struct{}),
+		stop:     stop,
 	}
 	a.Activity.Usage = usage
 
 	a.Gateway = gateway.New(a.Activity, a.Locals)
+	a.Downloads = download.New(modelsDir, a.rescan)
 
 	if err := a.Apply(store.Get()); err != nil {
 		slog.Error("gateway configuration", "error", err)
@@ -101,6 +105,7 @@ func Start(opts Options) (*App, error) {
 		Locals:     a.Locals,
 		Activity:   a.Activity,
 		Models:     a.Models,
+		Downloads:  a.Downloads,
 		Apply:      a.Apply,
 		UI:         opts.UI,
 		PickFolder: opts.PickFolder,
@@ -109,8 +114,8 @@ func Start(opts Options) (*App, error) {
 		Quit:       opts.Quit,
 	})
 
-	a.watching.Add(1)
-	go a.watch()
+	a.watching.Go(func() { a.watch(ctx) })
+	a.watching.Go(func() { a.UI.RefreshCatalogs(ctx) })
 
 	return a, nil
 }
@@ -120,52 +125,56 @@ func (a *App) Apply(s settings.Settings) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 
-	found := a.Models.Scan()
+	return a.apply(s, a.Models.Scan())
+}
+
+func (a *App) apply(s settings.Settings, found []local.Found) error {
 	a.scanned = fingerprint(found)
 
 	return a.Gateway.ApplyWithDiscovered(s, found)
 }
 
-// watch picks up model folders that are added, removed or finish copying.
-func (a *App) watch() {
-	defer a.watching.Done()
+func (a *App) rescan() {
+	a.mu.Lock()
+	defer a.mu.Unlock()
 
+	found := a.Models.Scan()
+	if fingerprint(found) != a.scanned {
+		slog.Info("models folder changed", "dir", a.Models.Dir)
+		if err := a.apply(a.Settings.Get(), found); err != nil {
+			slog.Error("gateway configuration", "error", err)
+		}
+	}
+}
+
+// watch picks up model folders that are added, removed or finish copying.
+func (a *App) watch(ctx context.Context) {
 	ticker := time.NewTicker(10 * time.Second)
 	defer ticker.Stop()
 
 	for {
 		select {
-		case <-a.stop:
+		case <-ctx.Done():
 			return
 		case <-ticker.C:
 		}
 
-		found := a.Models.Scan()
-
-		a.mu.Lock()
-		changed := fingerprint(found) != a.scanned
-		a.mu.Unlock()
-
-		if changed {
-			slog.Info("models folder changed", "dir", a.Models.Dir)
-			if err := a.Apply(a.Settings.Get()); err != nil {
-				slog.Error("gateway configuration", "error", err)
-			}
-		}
+		a.rescan()
 	}
 }
 
 func fingerprint(found []local.Found) string {
 	var b strings.Builder
 	for _, f := range found {
-		fmt.Fprintf(&b, "%s|%s|%t|%s|%t|%t|%s\n", f.Path, f.SuggestedModel, f.Supported, f.Architecture, f.Vision, f.ImageGeneration, f.Error)
+		fmt.Fprintf(&b, "%s|%s|%t|%s|%t|%t|%s|%s\n", f.Path, f.SuggestedModel, f.Supported, f.Architecture, f.Vision, f.ImageGeneration, f.Assistant, f.Error)
 	}
 	return b.String()
 }
 
 // Close stops serving and unloads the local models.
 func (a *App) Close() {
-	close(a.stop)
+	a.stop()
+	a.Downloads.Close()
 	a.watching.Wait()
 
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)

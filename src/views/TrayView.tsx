@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { ChevronRight, Lock, MessageSquare, Power, Settings2, X } from 'lucide-react';
 import { api, type ActivityRecord, type LocalStatus, type UsageRow, type View } from '../api';
-import { CopyText, Segmented, Spinner } from '../components/ui';
+import { CopyText, IconButton, MemoryEstimate, Segmented, Spinner } from '../components/ui';
 import { formatCountdown, formatDuration, formatTokens } from '../format';
 import { useLive, useNow } from '../live';
 
@@ -68,10 +68,9 @@ export function TrayView() {
       <Section
         title="Recent"
         action={
-          <button type="button" className="flex items-center text-xs text-fg-dim hover:text-fg" onClick={() => open('activity')}>
-            Activity
-            <ChevronRight className="size-3.5" />
-          </button>
+          <IconButton className="btn-ghost size-6" label="Open Activity" onClick={() => open('activity')}>
+            <ChevronRight />
+          </IconButton>
         }
       >
         {live.records.length === 0 ? (
@@ -229,18 +228,17 @@ function Resident({ model: m, now }: { model: LocalStatus; now: number }) {
       <span className="min-w-0 flex-1 truncate" title={m.error}>
         {m.model}
       </span>
+      <MemoryEstimate bytes={m.memory_bytes} />
       <span className={`tabular ${m.state === 'error' ? 'text-danger' : 'text-fg-dim'}`}>{detail}</span>
       {m.state === 'ready' && (
-        <button
-          type="button"
-          className="btn btn-ghost btn-icon size-6"
-          title="Unload"
-          aria-label={`Unload ${m.model}`}
+        <IconButton
+          className="btn-ghost size-6"
+          label={`Unload ${m.model}`}
           disabled={busy || m.active > 0}
           onClick={unload}
         >
           {busy ? <Spinner /> : <X />}
-        </button>
+        </IconButton>
       )}
     </div>
   );

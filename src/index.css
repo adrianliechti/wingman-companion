@@ -284,22 +284,22 @@ select,
 
 @layer components {
   .btn {
-    @apply inline-flex h-7 shrink-0 items-center justify-center gap-1.5 rounded-md px-2.5 text-[13px] font-medium whitespace-nowrap transition-colors focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus disabled:pointer-events-none disabled:opacity-45;
+    @apply inline-flex h-7 shrink-0 items-center justify-center gap-1.5 rounded-md px-2.5 text-[13px] font-medium whitespace-nowrap transition-colors focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus disabled:opacity-45;
   }
   .btn > svg {
     @apply size-3.5 shrink-0;
   }
   .btn-primary {
-    @apply bg-fg text-bg hover:opacity-90;
+    @apply bg-fg text-bg not-disabled:hover:opacity-90;
   }
   .btn-secondary {
-    @apply border border-border bg-bg text-fg hover:bg-bg-hover;
+    @apply border border-border bg-bg text-fg not-disabled:hover:bg-bg-hover;
   }
   .btn-ghost {
-    @apply text-fg-muted hover:bg-bg-hover hover:text-fg;
+    @apply text-fg-muted not-disabled:hover:bg-bg-hover not-disabled:hover:text-fg;
   }
   .btn-danger {
-    @apply text-danger hover:bg-danger/10;
+    @apply text-danger not-disabled:hover:bg-danger/10;
   }
   .btn-icon {
     @apply w-7 px-0;

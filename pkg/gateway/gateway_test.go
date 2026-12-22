@@ -136,7 +136,6 @@ func newTestGateway(t *testing.T, s settings.Settings) (*Gateway, *activity.Hub,
 func testSettings() settings.Settings {
 	return settings.Settings{
 		Server: settings.Server{Address: "127.0.0.1:0"},
-		Engine: settings.Engine{MaxLoaded: 1},
 		Providers: []settings.Provider{
 			{Type: settings.TypeLocal, Local: &settings.Local{Model: "tiny", Path: "/models/tiny", Bits: 4, IdleTimeout: 300}},
 			{Type: settings.TypeOpenAI, Token: "sk-test-123", Models: []string{"gpt-6-luna", "text-embedding-3-small", "custom-thing"}},

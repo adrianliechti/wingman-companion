@@ -37,9 +37,21 @@ type ContextSize struct {
 // a context length. It covers what wingman-engine reports and excludes
 // activations and device overhead.
 func (i *Inspection) MemoryBytes(l settings.Local, tokens int) int64 {
+	if i.ImageGeneration && l.Backend == "cpu" {
+		l.Bits = 0
+	}
 	bytes := i.WeightBytes[l.Bits]
-	if bytes == 0 {
+	if bytes == 0 && len(i.Bits) > 0 {
 		bytes = i.WeightBytes[i.Bits[0]]
+	}
+	if bytes <= 0 {
+		return 0
+	}
+	if i.ImageGeneration {
+		return bytes
+	}
+	if n := len(i.Contexts); n > 0 {
+		tokens = min(tokens, i.Contexts[n-1].Tokens)
 	}
 	for _, c := range i.Contexts {
 		if c.Tokens >= tokens {
@@ -54,6 +66,19 @@ func (i *Inspection) MemoryBytes(l settings.Local, tokens int) int64 {
 		bytes += i.PredictorBytes
 	}
 	return bytes
+}
+
+// Estimate resolves a model's context and memory together, so the reservation
+// matches the options used by the engine, including an automatic context.
+func (i *Inspection) Estimate(l settings.Local, budget int64) (int, int64) {
+	if i == nil || !i.Supported {
+		return l.Context, 0
+	}
+	context := l.Context
+	if context == 0 {
+		context = i.AutoContext(l, budget)
+	}
+	return context, i.MemoryBytes(l, context)
 }
 
 // AutoContext is the longest offered context, up to the model's limit, whose

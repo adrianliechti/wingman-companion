@@ -1,5 +1,27 @@
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useId, useLayoutEffect, useRef, useState, type ComponentProps, type ReactNode } from 'react';
 import { ChevronRight, Loader2, X } from 'lucide-react';
+import { formatBytes } from '../format';
+
+export function MemoryEstimate({ bytes, budget }: { bytes?: number; budget?: number }) {
+  if (!bytes) return null;
+  const over = !!budget && bytes > budget;
+  const title = over ? 'Above the memory budget. Wingman loads this model alone.' : 'Estimated memory for this model';
+  return (
+    <span className={`tabular shrink-0 text-xs ${over ? 'text-warning' : 'text-fg-dim'}`} title={title}>
+      ≈ {formatBytes(bytes)}
+    </span>
+  );
+}
+
+/** Keep an action's name available on hover and to assistive technology. */
+export function IconButton({
+  label,
+  title = label,
+  className = 'btn-ghost',
+  ...props
+}: ComponentProps<'button'> & { label: string }) {
+  return <button type="button" className={`btn btn-icon ${className}`} title={title} aria-label={label} {...props} />;
+}
 
 /**
  * A labelled control. Use group for controls made of buttons, which a
@@ -202,42 +224,49 @@ export function ErrorText({ children }: { children?: ReactNode }) {
 
 export function Dialog({
   title,
+  headerAction,
   onClose,
   children,
   footer,
   width = 'max-w-xl',
 }: {
   title: ReactNode;
+  headerAction?: ReactNode;
   onClose: () => void;
   children: ReactNode;
   footer?: ReactNode;
   width?: string;
 }) {
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [onClose]);
+  const titleID = useId();
+  const ref = useRef<HTMLDialogElement>(null);
+  useLayoutEffect(() => {
+    const dialog = ref.current!;
+    dialog.showModal();
+    return () => dialog.close();
+  }, []);
 
   return (
-    <div
-      className="window-no-drag fixed inset-0 z-50 flex items-center justify-center bg-black/30 p-6"
+    <dialog
+      ref={ref}
+      aria-labelledby={titleID}
+      className="window-no-drag fixed inset-0 flex size-full max-h-none max-w-none items-center justify-center bg-transparent p-6 text-fg backdrop:bg-black/30"
+      onCancel={(e) => {
+        e.preventDefault();
+        onClose();
+      }}
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
     >
       <div
-        role="dialog"
-        aria-modal="true"
         className={`flex max-h-full w-full ${width} flex-col overflow-hidden rounded-xl border border-border bg-bg shadow-2xl`}
       >
         <header className="flex h-12 shrink-0 items-center gap-2 border-b border-border-subtle pr-2 pl-4">
-          <h2 className="flex-1 truncate text-sm font-semibold">{title}</h2>
-          <button type="button" className="btn btn-ghost btn-icon" onClick={onClose} aria-label="Close">
+          <h2 id={titleID} className="flex-1 truncate text-sm font-semibold">{title}</h2>
+          {headerAction}
+          <IconButton label="Close" onClick={onClose}>
             <X />
-          </button>
+          </IconButton>
         </header>
         <div className="min-h-0 flex-1 overflow-y-auto p-4">{children}</div>
         {footer && (
@@ -246,7 +275,7 @@ export function Dialog({
           </footer>
         )}
       </div>
-    </div>
+    </dialog>
   );
 }
 

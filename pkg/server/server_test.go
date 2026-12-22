@@ -6,11 +6,13 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/adrianliechti/wingman-desktop/pkg/activity"
+	"github.com/adrianliechti/wingman-desktop/pkg/catalog"
 	"github.com/adrianliechti/wingman-desktop/pkg/gateway"
 	"github.com/adrianliechti/wingman-desktop/pkg/local"
 	"github.com/adrianliechti/wingman-desktop/pkg/settings"
@@ -53,7 +55,25 @@ func call(t *testing.T, s *Server, method, path, body string) (int, string) {
 	return rec.Code, rec.Body.String()
 }
 
+func mockOpenAI(t *testing.T) {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.Header.Get("Authorization") {
+		case "Bearer empty":
+			w.Write([]byte(`{"data":[{"id":"chat-latest"}]}`))
+		case "Bearer invalid":
+			http.Error(w, "bad key", http.StatusUnauthorized)
+		default:
+			w.Write([]byte(`{"data":[{"id":"gpt-6-luna"},{"id":"gpt-realtime-2.1"},{"id":"gpt-6-luna-2026-12-01"},{"id":"chat-latest"}]}`))
+		}
+	}))
+	old := catalog.OpenAIURL
+	catalog.OpenAIURL = srv.URL
+	t.Cleanup(func() { catalog.OpenAIURL = old; srv.Close() })
+}
+
 func TestSettingsHideAndKeepAPIKeys(t *testing.T) {
+	mockOpenAI(t)
 	s, store := newTestServer(t)
 
 	code, body := call(t, s, "PUT", "/api/settings", `{
@@ -73,7 +93,7 @@ func TestSettingsHideAndKeepAPIKeys(t *testing.T) {
 		t.Fatal(err)
 	}
 	p := view.Providers[0]
-	if p.ID == "" || p.TokenHint != "••••abcd" || p.Token != "" {
+	if p.ID == "" || p.TokenHint != "••••abcd" || p.Token != "" || !slices.Equal(p.Models, []string{"gpt-6-luna", "gpt-realtime-2.1"}) {
 		t.Fatalf("provider view: %+v", p)
 	}
 
@@ -85,7 +105,7 @@ func TestSettingsHideAndKeepAPIKeys(t *testing.T) {
 	}
 
 	stored, _ := store.Get().Provider(p.ID)
-	if stored.Token != "sk-secret-abcd" || len(stored.Models) != 2 {
+	if stored.Token != "sk-secret-abcd" || !slices.Equal(stored.Models, []string{"gpt-6-luna", "gpt-realtime-2.1"}) {
 		t.Fatalf("stored: %+v", stored)
 	}
 
@@ -95,11 +115,12 @@ func TestSettingsHideAndKeepAPIKeys(t *testing.T) {
 }
 
 func TestSettingsValidation(t *testing.T) {
+	mockOpenAI(t)
 	s, _ := newTestServer(t)
 
 	for name, body := range map[string]string{
 		"missing key":     `{"server":{"address":"127.0.0.1:0"},"providers":[{"type":"anthropic","models":["claude-opus-5-5"]}]}`,
-		"duplicate model": `{"server":{"address":"127.0.0.1:0"},"providers":[{"type":"openai","token":"a","models":["m"]},{"type":"gemini","token":"b","models":["m"]}]}`,
+		"duplicate model": `{"server":{"address":"127.0.0.1:0"},"providers":[{"type":"openai","token":"a","models":["m"]},{"type":"openai","token":"b","models":["m"]}]}`,
 		"bad address":     `{"server":{"address":"nope"},"providers":[]}`,
 		"quoted key":      `{"server":{"address":"127.0.0.1:0"},"providers":[{"type":"openai","token":"a\"b","models":["m"]}]}`,
 	} {
@@ -152,5 +173,113 @@ func TestChatAndSettingsWindowRouting(t *testing.T) {
 	}
 	if strings.Join(chats, ",") != "chat,chat" || strings.Join(settingsViews, ",") != "general,models,activity" {
 		t.Fatalf("new chats %v, shared Settings %v", chats, settingsViews)
+	}
+}
+
+func TestRefreshReplacesOldSelectionAndPreservesWorkingKeyOnFailure(t *testing.T) {
+	mockOpenAI(t)
+	server, store := newTestServer(t)
+	initial := settings.Default()
+	initial.Server.Address = "127.0.0.1:0"
+	initial.Providers = []settings.Provider{{ID: "account", Type: settings.TypeOpenAI, Token: "original", Models: []string{"gpt-4o", "chat-latest", "gpt-4o-2026-02-12"}}}
+	if _, err := store.Save(initial); err != nil {
+		t.Fatal(err)
+	}
+	if got := store.Get().Providers[0].Models; !slices.Equal(got, []string{"gpt-4o"}) {
+		t.Fatalf("legacy cache: %v", got)
+	}
+	for _, tc := range []struct {
+		key    string
+		status int
+	}{
+		{"invalid", http.StatusBadGateway},
+		{"empty", http.StatusUnprocessableEntity},
+		{"", http.StatusOK},
+	} {
+		v := view(store.Get())
+		v.Providers[0].Token = tc.key
+		v.Providers[0].RefreshModels = true
+		body, _ := json.Marshal(v)
+		if code, msg := call(t, server, "PUT", "/api/settings", string(body)); code != tc.status {
+			t.Fatalf("status %d %s", code, msg)
+		}
+		got := store.Get().Providers[0]
+		want := []string{"gpt-4o"}
+		if tc.status == 200 {
+			want = []string{"gpt-6-luna", "gpt-realtime-2.1"}
+		}
+		if got.Token != "original" || !slices.Equal(got.Models, want) {
+			t.Fatalf("unexpected provider: %+v", got)
+		}
+	}
+}
+
+func TestCatalogRefreshPreservesCacheAndSkipsEdits(t *testing.T) {
+	mockOpenAI(t)
+	s, store := newTestServer(t)
+	initial := settings.Default()
+	initial.Server.Address = "127.0.0.1:0"
+	initial.Providers = []settings.Provider{
+		{ID: "invalid", Type: settings.TypeOpenAI, Token: "invalid", Models: []string{"gpt-4o"}},
+		{ID: "empty", Type: settings.TypeOpenAI, Token: "empty", Models: []string{"gpt-4o-mini"}},
+		{ID: "off", Type: settings.TypeOpenAI, Token: "original", Disabled: true},
+		{ID: "active", Type: settings.TypeOpenAI, Token: "original", Models: []string{"gpt-6-luna"}},
+	}
+	if _, err := store.Save(initial); err != nil {
+		t.Fatal(err)
+	}
+	s.RefreshCatalogs(t.Context())
+	got := store.Get()
+	for i := range 3 {
+		if !slices.Equal(got.Providers[i].Models, initial.Providers[i].Models) {
+			t.Errorf("unexpected change to %s", got.Providers[i].ID)
+		}
+	}
+	if !slices.Equal(got.Providers[3].Models, []string{"gpt-6-luna", "gpt-realtime-2.1"}) {
+		t.Fatal("other providers blocked a successful refresh")
+	}
+	// Simulate stale results arriving after another refresh, key change,
+	// or disabling the provider. None may replace the current list.
+	for _, previous := range []settings.Provider{
+		initial.Providers[3],
+		{ID: "active", Type: settings.TypeOpenAI, Token: "old", Models: got.Providers[3].Models},
+		{ID: "off", Type: settings.TypeOpenAI, Token: "original"},
+	} {
+		s.updateModels(t.Context(), previous, []string{"stale"})
+	}
+	after := store.Get()
+	for i, p := range got.Providers {
+		if !slices.Equal(after.Providers[i].Models, p.Models) {
+			t.Errorf("stale result applied to %s", p.ID)
+		}
+	}
+}
+
+func TestReenableRefreshesOrKeepsSavedModels(t *testing.T) {
+	mockOpenAI(t)
+	for _, token := range []string{"original", "invalid", "empty"} {
+		t.Run(token, func(t *testing.T) {
+			s, store := newTestServer(t)
+			initial := settings.Default()
+			initial.Server.Address = "127.0.0.1:0"
+			initial.Providers = []settings.Provider{{ID: "off", Type: settings.TypeOpenAI, Token: token, Disabled: true, Models: []string{"gpt-4o"}}}
+			if _, err := store.Save(initial); err != nil {
+				t.Fatal(err)
+			}
+			v := view(store.Get())
+			v.Providers[0].Disabled = false
+			v.Providers[0].Models = []string{"client-supplied"}
+			body, _ := json.Marshal(v)
+			if code, msg := call(t, s, "PUT", "/api/settings", string(body)); code != http.StatusOK {
+				t.Fatalf("enable: %d %s", code, msg)
+			}
+			want := []string{"gpt-4o"}
+			if token == "original" {
+				want = []string{"gpt-6-luna", "gpt-realtime-2.1"}
+			}
+			if p := store.Get().Providers[0]; p.Disabled || !slices.Equal(p.Models, want) {
+				t.Fatalf("unexpected provider after enabling: %+v", p)
+			}
+		})
 	}
 }

@@ -36,9 +36,10 @@ type scanEntry struct {
 // signature changes whenever a file in the folder is added, removed or
 // written, so a folder that is still being copied is inspected again.
 type signature struct {
-	files int
-	size  int64
-	mod   time.Time
+	files     int
+	size      int64
+	mod       time.Time
+	assistant bool
 }
 
 func NewScanner(dir string) *Scanner {
@@ -80,6 +81,7 @@ func (s *Scanner) Scan() []Found {
 		if !ok {
 			continue
 		}
+		sig.assistant = names[name+"-assistant"]
 		seen[dir] = true
 
 		if c, ok := s.cache[dir]; ok && c.sig == sig {

@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
+import { Check, Dices, RotateCcw } from 'lucide-react';
 import { api, type Info, type Settings } from '../api';
-import { ErrorText, Field, Group, Intro, Segmented, Spinner, type Option } from '../components/ui';
+import { ErrorText, Field, Group, IconButton, Intro, Segmented, Spinner, type Option } from '../components/ui';
 import { formatBytes } from '../format';
 
 /** The default share of memory local models may use, in percent. */
@@ -65,13 +66,6 @@ function accessOf(host: string): Access {
   return ['127.0.0.1', 'localhost', '[::1]', '::1'].includes(host) ? 'local' : 'network';
 }
 
-const loadedChoices: Option<number>[] = [
-  { value: 1, label: '1' },
-  { value: 2, label: '2' },
-  { value: 3, label: '3' },
-  { value: 0, label: 'No limit' },
-];
-
 const memoryChoices: Option<number>[] = [50, 60, 75, 90].map((v) => ({ value: v, label: `${v}%` }));
 
 /** Adds a stored value that is not among the choices, in order. */
@@ -87,7 +81,6 @@ function General({ settings, info, onSave }: { settings: Settings; info?: Info; 
   const [port, setPort] = useState(stored.port);
   const [token, setToken] = useState(settings.server.token ?? '');
   const [memory, setMemory] = useState(storedMemory);
-  const [maxLoaded, setMaxLoaded] = useState(settings.engine.max_loaded);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string>();
   const [saved, setSaved] = useState(false);
@@ -99,7 +92,6 @@ function General({ settings, info, onSave }: { settings: Settings; info?: Info; 
     setPort(a.port);
     setToken(settings.server.token ?? '');
     setMemory(settings.engine.max_memory || defaultMemory);
-    setMaxLoaded(settings.engine.max_loaded);
     setError(undefined);
   };
   useEffect(reset, [settings]);
@@ -108,13 +100,8 @@ function General({ settings, info, onSave }: { settings: Settings; info?: Info; 
   const host = access === accessOf(stored.host) ? stored.host : access === 'local' ? '127.0.0.1' : '0.0.0.0';
   const address = `${host}:${port}`;
 
-  const dirty =
-    address !== settings.server.address ||
-    token !== (settings.server.token ?? '') ||
-    memory !== storedMemory ||
-    maxLoaded !== settings.engine.max_loaded;
+  const dirty = address !== settings.server.address || token !== (settings.server.token ?? '') || memory !== storedMemory;
 
-  const loaded = withValue(loadedChoices, maxLoaded, String(maxLoaded));
   const memories = withValue(memoryChoices, memory, `${memory}%`);
 
   const total = info?.memory.total ?? 0;
@@ -126,7 +113,7 @@ function General({ settings, info, onSave }: { settings: Settings; info?: Info; 
       await onSave({
         ...settings,
         server: { address, token },
-        engine: { max_loaded: maxLoaded, max_memory: memory },
+        engine: { max_memory: memory },
       });
       setSaved(true);
       setTimeout(() => setSaved(false), 1500);
@@ -170,18 +157,19 @@ function General({ settings, info, onSave }: { settings: Settings; info?: Info; 
           </span>
         </div>
 
-        <Field label="Access token" hint="Optional. Apps then send it as their API key.">
+        <Field label="Access token" hint="Optional. Apps then send it as their API key." group>
           <div className="flex gap-1.5">
             <input
               className="input font-mono text-xs"
+              aria-label="Access token"
               value={token}
               placeholder="None"
               onChange={(e) => setToken(e.target.value)}
               spellCheck={false}
             />
-            <button type="button" className="btn btn-secondary" onClick={() => setToken(randomToken())}>
-              Generate
-            </button>
+            <IconButton className="btn-secondary" label="Generate access token" onClick={() => setToken(randomToken())}>
+              <Dices />
+            </IconButton>
           </div>
         </Field>
       </Group>
@@ -191,16 +179,12 @@ function General({ settings, info, onSave }: { settings: Settings; info?: Info; 
           label="Maximum memory"
           hint={
             total
-              ? `Up to ${formatBytes((total * memory) / 100)} of ${formatBytes(total)}. Automatic context sizes models to fit.`
-              : 'Automatic context sizes models to fit.'
+              ? `Models and their context caches share ${formatBytes((total * memory) / 100)} of ${formatBytes(total)}. Wingman unloads the least recently used idle models to make room.`
+              : 'Wingman loads one model at a time when system memory is unknown.'
           }
           group
         >
           <Segmented label="Maximum memory" value={memory} options={memories} onChange={setMemory} />
-        </Field>
-
-        <Field label="Models in memory" hint="Loading one more unloads the least recently used." group>
-          <Segmented label="Models in memory" value={maxLoaded} options={loaded} onChange={setMaxLoaded} />
         </Field>
       </Group>
 
@@ -210,13 +194,12 @@ function General({ settings, info, onSave }: { settings: Settings; info?: Info; 
       {dirty || saving ? (
         <div className="flex items-center gap-2 border-t border-border-subtle pt-3">
           <span className="hint flex-1">Unsaved changes</span>
-          <button type="button" className="btn btn-ghost" disabled={saving} onClick={reset}>
-            Revert
-          </button>
-          <button type="button" className="btn btn-primary" disabled={!port || saving} onClick={submit}>
-            {saving && <Spinner />}
-            Save
-          </button>
+          <IconButton label="Revert changes" disabled={saving} onClick={reset}>
+            <RotateCcw />
+          </IconButton>
+          <IconButton className="btn-primary" label="Save" disabled={!port || saving} onClick={submit}>
+            {saving ? <Spinner /> : <Check />}
+          </IconButton>
         </div>
       ) : (
         saved && <span className="self-end text-xs text-success">Saved</span>

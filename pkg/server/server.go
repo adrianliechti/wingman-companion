@@ -19,17 +19,19 @@ import (
 
 	"github.com/adrianliechti/wingman-desktop/pkg/activity"
 	"github.com/adrianliechti/wingman-desktop/pkg/catalog"
+	"github.com/adrianliechti/wingman-desktop/pkg/download"
 	"github.com/adrianliechti/wingman-desktop/pkg/gateway"
 	"github.com/adrianliechti/wingman-desktop/pkg/local"
 	"github.com/adrianliechti/wingman-desktop/pkg/settings"
 )
 
 type Options struct {
-	Settings *settings.Store
-	Gateway  *gateway.Gateway
-	Locals   *local.Manager
-	Activity *activity.Hub
-	Models   *local.Scanner
+	Settings  *settings.Store
+	Gateway   *gateway.Gateway
+	Locals    *local.Manager
+	Activity  *activity.Hub
+	Models    *local.Scanner
+	Downloads *download.Manager
 
 	// Apply serves saved settings together with the models directory.
 	Apply func(settings.Settings) error
@@ -52,6 +54,9 @@ type Server struct {
 	opts Options
 	mux  *http.ServeMux
 
+	// Serialize settings writes and gateway swaps with background refreshes.
+	settingsMu sync.Mutex
+
 	// navigation tells open pages which view to show.
 	navMu sync.Mutex
 	navs  map[chan string]struct{}
@@ -71,6 +76,9 @@ func New(opts Options) *Server {
 	s.mux.HandleFunc("POST /api/local/pick", s.handlePick)
 	s.mux.HandleFunc("GET /api/local/discovered", s.handleDiscovered)
 	s.mux.HandleFunc("POST /api/local/rescan", s.handleRescan)
+	s.mux.HandleFunc("GET /api/local/downloads", s.handleDownloads)
+	s.mux.HandleFunc("POST /api/local/downloads/{model}", s.handleDownloads)
+	s.mux.HandleFunc("DELETE /api/local/downloads/{model}", s.handleDownloads)
 	s.mux.HandleFunc("POST /api/local/models/{model}/load", s.handleLoad)
 	s.mux.HandleFunc("POST /api/local/models/{model}/unload", s.handleUnload)
 	s.mux.HandleFunc("GET /api/activity", s.handleActivity)
@@ -105,7 +113,9 @@ func (s *Server) handleInfo(w http.ResponseWriter, r *http.Request) {
 // providerView hides stored API keys from the page.
 type providerView struct {
 	settings.Provider
-	TokenHint string `json:"token_hint,omitempty"`
+	Models        []string `json:"models,omitempty"`
+	TokenHint     string   `json:"token_hint,omitempty"`
+	RefreshModels bool     `json:"refresh_models,omitempty"`
 }
 
 type settingsView struct {
@@ -117,7 +127,7 @@ type settingsView struct {
 func view(st settings.Settings) settingsView {
 	v := settingsView{Server: st.Server, Engine: st.Engine, Providers: []providerView{}}
 	for _, p := range st.Providers {
-		pv := providerView{Provider: p}
+		pv := providerView{Provider: p, Models: p.Models}
 		if p.Token != "" {
 			pv.TokenHint = hint(p.Token)
 			pv.Token = ""
@@ -138,6 +148,45 @@ func (s *Server) handleGetSettings(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, view(s.opts.Settings.Get()))
 }
 
+// RefreshCatalogs updates enabled accounts independently. Never log
+// provider error bodies, which may contain key details.
+func (s *Server) RefreshCatalogs(ctx context.Context) {
+	var workers sync.WaitGroup
+	for _, p := range s.opts.Settings.Get().Providers {
+		if p.Disabled || !p.Type.Remote() || p.Token == "" {
+			continue
+		}
+		workers.Go(func() {
+			ids, err := catalog.IDs(ctx, p)
+			if ctx.Err() != nil {
+				return
+			}
+			if err != nil || len(ids) == 0 {
+				slog.Warn("keeping cached models after catalog lookup failed", "provider", p.Label())
+				return
+			}
+			s.updateModels(ctx, p, ids)
+		})
+	}
+	workers.Wait()
+}
+
+func (s *Server) updateModels(ctx context.Context, previous settings.Provider, ids []string) {
+	s.settingsMu.Lock()
+	defer s.settingsMu.Unlock()
+
+	if ctx.Err() != nil {
+		return
+	}
+	saved, changed, err := s.opts.Settings.UpdateModels(previous, ids)
+	if changed {
+		err = s.opts.Apply(saved)
+	}
+	if err != nil {
+		slog.Warn("refreshing models", "provider", previous.Label(), "error", err)
+	}
+}
+
 func (s *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 	var in settingsView
 	if err := readJSON(r, &in); err != nil {
@@ -145,18 +194,56 @@ func (s *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	s.settingsMu.Lock()
+	defer s.settingsMu.Unlock()
 	current := s.opts.Settings.Get()
 
 	next := settings.Settings{Server: in.Server, Engine: in.Engine}
-	for _, pv := range in.Providers {
+	var refresh []int
+	for i, pv := range in.Providers {
 		p := pv.Provider
-		// An empty key keeps the stored one.
-		if p.Token == "" && p.ID != "" {
-			if old, ok := current.Provider(p.ID); ok && old.Type == p.Type {
+		if p.Type.Remote() {
+			// Model IDs belong to the catalog, never to the settings form.
+			old, ok := current.Provider(p.ID)
+			same := ok && old.Type == p.Type
+			if same && p.Token == "" {
 				p.Token = old.Token
+			}
+			p.Models = nil
+			keep := same && p.Token == old.Token && !pv.RefreshModels
+			if keep {
+				p.Models = old.Models
+			}
+			if !keep || (old.Disabled && !p.Disabled) {
+				refresh = append(refresh, i)
 			}
 		}
 		next.Providers = append(next.Providers, p)
+	}
+
+	next.Normalize()
+	if err := next.Validate(); err != nil {
+		writeError(w, http.StatusBadRequest, err)
+		return
+	}
+
+	for _, i := range refresh {
+		p := &next.Providers[i]
+		models, err := catalog.IDs(r.Context(), *p)
+		// Re-enabling an unchanged key can use the same offline fallback
+		// as startup. Explicit refreshes and new keys must succeed.
+		if (err != nil || len(models) == 0) && len(p.Models) > 0 {
+			continue
+		}
+		if err != nil {
+			writeError(w, http.StatusBadGateway, err)
+			return
+		}
+		if len(models) == 0 {
+			writeError(w, http.StatusUnprocessableEntity, fmt.Errorf("%s has no supported stable models for this API key", p.Label()))
+			return
+		}
+		p.Models = models
 	}
 
 	saved, err := s.opts.Settings.Save(next)
@@ -264,11 +351,37 @@ func (s *Server) handleDiscovered(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleRescan(w http.ResponseWriter, r *http.Request) {
+	s.settingsMu.Lock()
+	defer s.settingsMu.Unlock()
 	if err := s.opts.Apply(s.opts.Settings.Get()); err != nil {
 		writeError(w, http.StatusUnprocessableEntity, err)
 		return
 	}
 	writeJSON(w, s.discovered())
+}
+
+func (s *Server) handleDownloads(w http.ResponseWriter, r *http.Request) {
+	d := s.opts.Downloads
+	if d == nil {
+		http.NotFound(w, r)
+		return
+	}
+	var err error
+	switch r.Method {
+	case http.MethodPost:
+		err = d.Start(r.PathValue("model"))
+	case http.MethodDelete:
+		err = d.Pause(r.PathValue("model"))
+	}
+	if err != nil {
+		status := http.StatusConflict
+		if errors.Is(err, download.ErrUnknown) {
+			status = http.StatusNotFound
+		}
+		writeError(w, status, err)
+		return
+	}
+	writeJSON(w, d.List())
 }
 
 func (s *Server) handlePick(w http.ResponseWriter, r *http.Request) {

@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { AlertTriangle, Lock, Power, Trash2 } from 'lucide-react';
 import { api, type ActivityRecord, type GatewayStatus, type LocalStatus, type UsageRow } from '../api';
 import { DailyTokens, UsageCalendar } from '../components/UsageCharts';
-import { CopyText, Group, Spinner } from '../components/ui';
+import { CopyText, Group, IconButton, MemoryEstimate, Spinner } from '../components/ui';
 import { formatContext, formatCountdown, formatDuration, formatTime, formatTokens } from '../format';
 import { useNow, type Live } from '../live';
 
@@ -22,10 +22,9 @@ export function ActivityView({ live }: { live: Live }) {
     <>
       <header className="app-toolbar window-controls-end">
         <h1 className="app-toolbar-title">Activity</h1>
-        <button type="button" className="btn btn-ghost" onClick={live.clear} disabled={records.length === 0}>
+        <IconButton label="Clear activity" onClick={live.clear} disabled={records.length === 0}>
           <Trash2 />
-          Clear
-        </button>
+        </IconButton>
       </header>
 
       <div className="flex-1 overflow-y-auto px-5 pb-6">
@@ -206,6 +205,7 @@ function LocalModelCard({ model: m, now }: { model: LocalStatus; now: number }) 
         <span className="min-w-0 flex-1 truncate font-medium" title={m.path}>
           {m.model}
         </span>
+        <MemoryEstimate bytes={m.memory_bytes} />
       </div>
 
       <div className="flex items-center gap-2">
@@ -224,16 +224,15 @@ function LocalModelCard({ model: m, now }: { model: LocalStatus; now: number }) 
 
         {(m.state === 'loading' || m.state === 'unloading') && <Spinner className="size-4 text-fg-dim" />}
         {m.state === 'ready' && (
-          <button
-            type="button"
-            className="btn btn-secondary"
+          <IconButton
+            className="btn-secondary"
             disabled={m.active > 0}
-            title={m.active > 0 ? 'Serving requests' : 'Free the memory now'}
+            label={`Unload ${m.model}`}
+            title={m.active > 0 ? 'Serving requests' : 'Unload model to free memory'}
             onClick={() => run(() => api.unload(m.model))}
           >
             <Power />
-            Unload
-          </button>
+          </IconButton>
         )}
       </div>
 

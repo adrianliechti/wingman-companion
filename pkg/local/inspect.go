@@ -91,8 +91,13 @@ func Inspect(dir string) (*Inspection, error) {
 	}
 
 	if report.ImageGeneration {
-		// Only the GPU can pack diffusion weights. The engine reports the
-		// size on disk, not a resident memory estimate for this pipeline.
+		// The GPU packs the BF16 diffusion matrices. Approximate their
+		// footprint with one extra bit per weight for scales and offsets.
+		// The text encoder and decoder retain source precision.
+		diffusion := min(report.SourceBytes, filesSize(filepath.Join(dir, "transformer"), "*.safetensors"))
+		for _, bits := range []int{4, 8} {
+			i.WeightBytes[bits] = report.SourceBytes - diffusion + diffusion*int64(bits+1)/16
+		}
 		i.Bits = []int{0, 8, 4}
 		i.Contexts = []ContextSize{}
 		return i, nil

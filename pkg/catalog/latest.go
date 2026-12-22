@@ -2,139 +2,121 @@ package catalog
 
 import (
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
 	"github.com/adrianliechti/wingman-desktop/pkg/settings"
+	"github.com/adrianliechti/wingman/config"
 )
 
-// family is a model line offered by default. Its newest version in the
-// provider's catalog is the one suggested, so new releases are picked up
-// without changing this list.
-type family struct {
-	name string
-
-	// match captures the version and the family name of a plain model ID;
-	// dated snapshots and variants (-pro, -live, -preview, …) do not match.
-	match *regexp.Regexp
+// Group by capability so a restricted key can fall back to an older model
+// without cluttering a full account. In particular, a transcription-only
+// realtime model cannot replace a conversational one.
+type group struct {
+	families []*regexp.Regexp
+	fallback []*regexp.Regexp // first available when none of the families matched
 }
 
-// families is the whitelist of current model lines per provider: chat
-// models, most capable first, then voice models. Only voice models the
-// gateway can serve are listed: gpt-live runs on OpenAI's separate Live
-// sessions API. Sources: developers.openai.com/api/docs/models,
-// platform.claude.com/docs/en/about-claude/models/overview,
-// aistudio.google.com/docs/models and aistudio.google.com/docs/live-api
-// (December 2026).
-var families = map[settings.ProviderType][]family{
-	settings.TypeOpenAI: {
-		openAI("astra"), // flagship for the hardest projects
-		openAI("sol"),   // everyday work, coding and agents
-		openAI("terra"), // fast: visual reasoning, computer use, writing
-		openAI("luna"),  // most efficient, high volume
+// Each pattern matches a whole ID and captures only the version. Short
+// numeric components exclude compact dates and build numbers.
+const version = `(\d{1,2}(?:\.\d{1,2})*)`
 
-		openAIVoice("realtime"),         // speech-to-speech voice agents
-		openAIVoice("realtime-whisper"), // streaming transcription
-		openAIVoice("live-transcribe"),  // low-latency transcription
-		openAIVoice("transcribe"),       // transcription of recorded audio
+func lines(patterns ...string) []*regexp.Regexp {
+	var result []*regexp.Regexp
+	for _, pattern := range patterns {
+		result = append(result, regexp.MustCompile("^"+pattern+"$"))
+	}
+	return result
+}
+
+var groups = map[settings.ProviderType][]group{
+	settings.TypeOpenAI: {
+		{
+			families: lines("gpt-"+version+"-astra", "gpt-"+version+"-sol", "gpt-"+version+"-terra", "gpt-"+version+"-luna"),
+			fallback: lines("gpt-"+version, "gpt-4o", "gpt-4o-mini"),
+		},
+		// gpt-live itself uses a separate protocol.
+		{
+			families: lines("gpt-realtime(?:-" + version + ")?"),
+			fallback: lines("gpt-realtime(?:-" + version + ")?-mini"),
+		},
+		{families: lines("gpt-realtime-whisper(?:-"+version+")?", "gpt-realtime-translate(?:-"+version+")?", "gpt-live-transcribe(?:-"+version+")?")},
+		{
+			families: lines("gpt-transcribe(?:-" + version + ")?"),
+			fallback: lines("gpt-4o-transcribe", "gpt-4o-mini-transcribe", "whisper-"+version),
+		},
+		{
+			families: lines("gpt-image-"+version+"-sunburst", "gpt-image-"+version+"-flare"),
+			fallback: lines("gpt-image-" + version),
+		},
+		{families: lines("gpt-4o-mini-tts")},
+		{families: lines("text-embedding-"+version+"-large", "text-embedding-"+version+"-small")},
 	},
 	settings.TypeAnthropic: {
-		anthropic("fable"),  // demanding reasoning, long-horizon agents
-		anthropic("opus"),   // agentic coding and knowledge work
-		anthropic("sonnet"), // speed and intelligence
-		anthropic("haiku"),  // high volume, low latency
+		{families: lines(
+			`claude-fable-(\d{1,2}(?:-\d{1,2})?)`,
+			`claude-opus-(\d{1,2}(?:-\d{1,2})?)`,
+			`claude-sonnet-(\d{1,2}(?:-\d{1,2})?)`,
+			`claude-haiku-(\d{1,2}(?:-\d{1,2})?)`,
+		)},
 	},
 	settings.TypeGemini: {
-		gemini("carbon"), // strongest reasoning
-		gemini("neon"),   // frontier intelligence, fast
-		gemini("helium"), // high volume, subagents
-
-		gemini("live"), // Live API voice agents
+		{
+			families: lines("gemini-(?:"+version+"-)?carbon", "gemini-(?:"+version+"-)?neon", "gemini-(?:"+version+"-)?helium"),
+			fallback: lines("gemini-"+version+"-pro", "gemini-"+version+"-flash", "gemini-"+version+"-flash-lite"),
+		},
+		{families: lines("gemini-(?:"+version+"-)?live", "gemini-"+version+"-live-translate")},
+		{families: lines("gemini-" + version + "-transcribe-live"), fallback: lines("gemini-transcribe-live-" + version)},
+		{families: lines("gemini-" + version + "-transcribe"), fallback: lines("gemini-transcribe-" + version)},
+		{families: lines("gemini-nano-banana-" + version), fallback: lines("gemini-"+version+"-flash-image", "gemini-"+version+"-pro-image")},
+		{families: lines("gemini-"+version+"-flash-tts", "gemini-embedding-"+version)},
 	},
 }
 
-// gpt-6.3-astra
-func openAI(name string) family {
-	return family{name, regexp.MustCompile(`^gpt-(\d+(?:\.\d+)*)-(` + name + `)$`)}
-}
-
-// gpt-realtime-2.1, gpt-transcribe: voice models put the version last.
-func openAIVoice(name string) family {
-	return family{name, regexp.MustCompile(`^gpt-(` + name + `)(?:-(\d+(?:\.\d+)*))?$`)}
-}
-
-// claude-opus-5-5, claude-opus-6
-func anthropic(name string) family {
-	return family{name, regexp.MustCompile(`^claude-(` + name + `)-(\d+(?:-\d{1,2})?)$`)}
-}
-
-// gemini-4-carbon, gemini-helium
-func gemini(name string) family {
-	return family{name, regexp.MustCompile(`^gemini-(?:(\d+(?:\.\d+)*)-)?(` + name + `)$`)}
-}
-
-// markLatest flags the newest model of each whitelisted family and returns
-// the latest models in family order.
-func markLatest(t settings.ProviderType, models []Model) []string {
-	var ids []string
-
-	for _, f := range families[t] {
-		best, bestVersion := -1, []int(nil)
-
-		for i, m := range models {
-			version, ok := f.version(m.ID)
-			if !ok {
-				continue
-			}
-			if best < 0 || compareVersions(version, bestVersion) > 0 {
-				best, bestVersion = i, version
+func selectModels(t settings.ProviderType, models []Model) []Model {
+	result := []Model{}
+	for _, g := range groups[t] {
+		before := len(result)
+		for _, pattern := range g.families {
+			if m := newest(pattern, models); m.ID != "" {
+				result = append(result, m)
 			}
 		}
-
-		if best >= 0 {
-			models[best].Latest = true
-			ids = append(ids, models[best].ID)
+		if len(result) == before {
+			for _, pattern := range g.fallback {
+				if m := newest(pattern, models); m.ID != "" {
+					result = append(result, m)
+					break
+				}
+			}
 		}
 	}
-
-	return ids
+	for i := range result {
+		result[i].Type = string(config.DetectModelType(result[i].ID))
+	}
+	return result
 }
 
-// version parses a model ID of the family into comparable numbers.
-func (f family) version(id string) ([]int, bool) {
-	m := f.match.FindStringSubmatch(id)
-	if m == nil {
-		return nil, false
-	}
-
-	raw := m[1]
-	if raw == f.name {
-		raw = m[2] // claude-<family>-<version>
-	}
-
-	var version []int
-	for part := range strings.FieldsFuncSeq(raw, func(r rune) bool { return r == '.' || r == '-' }) {
-		n, err := strconv.Atoi(part)
-		if err != nil {
-			return nil, false
+func newest(pattern *regexp.Regexp, models []Model) Model {
+	var best Model
+	var bestVersion []int
+	for _, m := range models {
+		match := pattern.FindStringSubmatch(m.ID)
+		if match == nil {
+			continue
 		}
-		version = append(version, n)
-	}
-	return version, true
-}
-
-func compareVersions(a, b []int) int {
-	for i := range max(len(a), len(b)) {
-		var x, y int
-		if i < len(a) {
-			x = a[i]
+		if len(match) == 1 {
+			return m
 		}
-		if i < len(b) {
-			y = b[i]
+		var v []int
+		for part := range strings.FieldsFuncSeq(match[1], func(r rune) bool { return r == '.' || r == '-' }) {
+			n, _ := strconv.Atoi(part)
+			v = append(v, n)
 		}
-		if x != y {
-			return x - y
+		if best.ID == "" || slices.Compare(v, bestVersion) > 0 {
+			best, bestVersion = m, v
 		}
 	}
-	return 0
+	return best
 }

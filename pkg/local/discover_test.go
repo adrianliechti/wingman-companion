@@ -61,7 +61,7 @@ func TestWithDiscovered(t *testing.T) {
 }
 
 func TestScannerFindsModelFolders(t *testing.T) {
-	tiny, err := filepath.Abs("../../../wingman-engine/models/tiny")
+	tiny, err := filepath.Abs(filepath.Join(settings.ModelsDir(), "tiny"))
 	if err != nil {
 		t.Fatal(err)
 	}

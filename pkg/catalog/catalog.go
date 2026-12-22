@@ -1,5 +1,5 @@
 // Package catalog lists the models an API key can use at OpenAI, Anthropic
-// and Google, so the user can choose which ones the gateway exposes.
+// and Google and selects the stable releases to serve.
 package catalog
 
 import (
@@ -10,12 +10,10 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"slices"
 	"strings"
 	"time"
 
 	"github.com/adrianliechti/wingman-desktop/pkg/settings"
-	"github.com/adrianliechti/wingman/config"
 )
 
 type Model struct {
@@ -25,10 +23,6 @@ type Model struct {
 	// Type is what Wingman serves the model as: completer, embedder,
 	// renderer, synthesizer, transcriber, ... or empty when unknown.
 	Type string `json:"type,omitempty"`
-
-	// Latest marks the newest model of a current model family, offered
-	// by default.
-	Latest bool `json:"latest,omitempty"`
 }
 
 var client = &http.Client{Timeout: 20 * time.Second}
@@ -65,26 +59,23 @@ func List(ctx context.Context, t settings.ProviderType, token string) ([]Model, 
 		return nil, err
 	}
 
-	for i := range models {
-		models[i].Type = string(config.DetectModelType(models[i].ID))
+	return selectModels(t, models), nil
+}
+
+// IDs returns the gateway's model list for a provider. Bound the whole
+// lookup, including pagination, independently of other accounts.
+func IDs(ctx context.Context, p settings.Provider) ([]string, error) {
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	models, err := List(ctx, p.Type, p.Token)
+	if err != nil {
+		return nil, err
 	}
-
-	// The latest models first, most capable first, then the rest by ID.
-	latest := markLatest(t, models)
-	slices.SortStableFunc(models, func(a, b Model) int {
-		i, j := slices.Index(latest, a.ID), slices.Index(latest, b.ID)
-		switch {
-		case i >= 0 && j >= 0:
-			return i - j
-		case i >= 0:
-			return -1
-		case j >= 0:
-			return 1
-		}
-		return strings.Compare(a.ID, b.ID)
-	})
-
-	return models, nil
+	ids := make([]string, len(models))
+	for i, m := range models {
+		ids[i] = m.ID
+	}
+	return ids, nil
 }
 
 func listOpenAI(ctx context.Context, token string) ([]Model, error) {

@@ -9,14 +9,13 @@ OpenAI, Anthropic and Gemini compatible API, like Ollama or LM Studio.
   images with a vision model or generate images from a text prompt. Use
   **Settings…** (⌘, on macOS) to open or focus the shared settings window
   while keeping your chats open.
-- **Cloud providers** (OpenAI, Anthropic, Gemini) are added with an API key; you
-  pick which of the account's models to expose. The latest generation is
-  offered and selected by default: the newest model of each current family
-  (OpenAI Astra, Sol, Terra, Luna, Realtime, Realtime Whisper, Live Transcribe,
-  Transcribe; Claude Fable, Opus, Sonnet, Haiku; Gemini Carbon, Neon, Helium,
-  Live), so new releases appear without an app update. The
-  family whitelist is in `pkg/catalog/latest.go`; every other model is one
-  click away.
+- **Cloud providers** (OpenAI, Anthropic, Gemini) connect with an API key.
+  Wingman uses the newest stable release available to the key for each
+  supported family. It skips `latest` aliases, dated snapshots and previews.
+  Accounts with limited access can use older families. Wingman refreshes
+  enabled accounts in the background at startup. It also refreshes when
+  you connect, re-enable or edit an account. To refresh manually, open the
+  provider in **Models** and click the circular arrow (**Save and refresh**).
 - **Activity** shows every request live: model, provider, endpoint, status,
   time to first token, duration and tokens.
 - **Menu bar**: Wingman keeps serving with its window closed. Its menu bar
@@ -43,6 +42,26 @@ curl http://127.0.0.1:4242/v1/chat/completions \
   -H 'Content-Type: application/json' \
   -d '{"model":"qwen4-35b-a3b","messages":[{"role":"user","content":"Hello!"}]}'
 ```
+
+## Realtime WebSockets
+
+For a voice conversation, connect to
+`ws://127.0.0.1:4242/v1/realtime?model=gpt-realtime-2.1`. Gemini Live models
+such as `gemini-4-live` use the same OpenAI-compatible endpoint. Use a model
+from the connected account and supply the gateway's bearer token on the
+upgrade request if configured. The gateway sends `session.created` and
+`conversation.created`, then connects upstream on the first turn.
+
+For streaming transcription, connect to `/v1/realtime?intent=transcription`
+and select a transcription model before sending audio.
+
+```json
+{"type":"session.update","session":{"type":"transcription","audio":{"input":{"transcription":{"model":"gpt-realtime-whisper"}}}}}
+```
+
+Voice models are available to API clients. The Chat window lists chat and
+image models. Activity records each WebSocket session as one request with
+token counts when the provider reports them.
 
 ## Images in Chat
 
@@ -76,6 +95,19 @@ curl http://127.0.0.1:4242/v1/images/generations \
 
 ## Models folder
 
+In **Models**, click **+** next to **Local models**. Choose **Download**
+for the built-in Hugging Face catalog or **From folder** for a model you
+already have. Hover over an action icon to see its name.
+
+The size in **Download** is the source download, before any local packing.
+You can close Settings while a download runs. Pause and resume from the
+same dialog, including after quitting the app. One download runs at a time.
+
+Wingman verifies the files against the engine's pinned SHA-256 checksums
+in a hidden partial folder. It moves the completed snapshot into place and
+rescans immediately. Existing model folders are left alone. For Muse, install
+the matching base model before downloading its optional DFlash-2 assistant.
+
 Hugging Face model folders in the models folder are served automatically, with
 an ID derived from the folder name (`Qwen4-35B-A3B` → `qwen4-35b-a3b`). Folders
 are rescanned every 10 seconds, so a model shows up once it has been copied.
@@ -91,7 +123,7 @@ Muse DFlash-2 assistants (`<model>-assistant`) are skipped.
 `$WINGMAN_HOME/cache/weights`, and the app's settings, `$WINGMAN_HOME/desktop.json`.
 
 Under **Models**, select a discovered model to customize it or use its switch
-to disable it. Choose **Add folder…** to serve a folder from elsewhere.
+to disable it. The number beside each local model estimates its memory use.
 
 Language models use 4-bit weights by default (the shipped weights for
 Muse, Mistral and Inkling), a full-precision KV cache and no speculative
@@ -114,11 +146,15 @@ length up to the model's limit can be chosen by hand.
 - After its idle timeout (default 5 minutes) without requests it is unloaded and
   the memory is returned to the OS. Activity lists the models in memory with
   their countdown and can unload one early.
-- **Models in memory** (default 1, under General) limits how many models stay
-  resident.
-  Loading another one first unloads the least recently used idle model, or waits
-  until a busy one finishes.
-- Image generation shares this limit. The engine runs one request at a time
+- Language and image models share the **Maximum memory** budget in **General**.
+  Wingman keeps as many models loaded as their estimates allow. It unloads
+  the least recently used idle models to make room, waiting for busy models
+  when necessary. A model with an unknown estimate or an estimate above the
+  budget runs alone. The old `max_loaded` setting is ignored.
+- Estimates cover weights, the selected context cache and reported draft
+  weights. Image model estimates account for diffusion weight packing.
+  Actual use varies with temporary buffers and device overhead.
+- The engine runs one request at a time
   per image model and releases the weights after each request.
 - Packed 4/8-bit weights are cached in `$WINGMAN_HOME/cache/weights`
   (`~/.wingman/cache/weights`; set `WINGMAN_HOME` to move it). The first
@@ -141,8 +177,15 @@ it as their API key: `Authorization: Bearer …`, Anthropic's `x-api-key`, or
 Gemini's `x-goog-api-key` or `key` parameter.
 
 Settings, including API keys, are stored in `$WINGMAN_HOME/desktop.json`
-(`~/.wingman/desktop.json`, mode 0600). They are never sent back to the UI, and they are passed to Wingman
-through the environment while its configuration is parsed, not written to disk.
+(`~/.wingman/desktop.json`, mode 0600). The UI receives a hint for each
+saved provider key. Wingman reads the keys through environment variables
+while parsing its temporary gateway configuration.
+
+Cloud accounts only require a `type` and `token`. Wingman ignores old
+provider `models` lists and omits them when saving settings. Background
+refreshes leave `desktop.json` unchanged. The last successful catalog for
+each key is cached separately in `$WINGMAN_HOME/cache/desktop-models.json`
+so the gateway can start immediately and keep its list during outages.
 
 ## Layout
 
@@ -154,7 +197,8 @@ through the environment while its configuration is parsed, not written to disk.
 | `pkg/local` | load-on-demand / idle-unload manager and models folder scanner |
 | `pkg/gateway` | builds the Wingman configuration and serves it, swapping it live on changes |
 | `pkg/activity` | request log, token usage, daily usage file and the live event feed |
-| `pkg/catalog` | lists the models of an OpenAI, Anthropic or Gemini key; latest-family whitelist |
+| `pkg/catalog` | filters the account's models by family and release |
+| `pkg/download` | resumable downloads and pinned manifests from wingman-engine |
 | `pkg/server` | the UI's API (`/api/...`, server-sent events) |
 | `src/` | React UI (Vite, Tailwind) |
 

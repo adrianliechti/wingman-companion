@@ -10,6 +10,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
 	"sync"
@@ -49,13 +50,8 @@ type Server struct {
 
 // Engine configures how local models share the machine.
 type Engine struct {
-	// MaxLoaded limits how many local models stay resident at once. Loading
-	// another model first unloads the least recently used idle one.
-	MaxLoaded int `json:"max_loaded"`
-
-	// MaxMemory is the share of physical memory, in percent, that local
-	// models may use; Automatic context sizes them to fit it. Zero uses
-	// DefaultMaxMemory.
+	// MaxMemory is the percentage of physical memory shared by local models
+	// and their context caches. Zero uses DefaultMaxMemory.
 	MaxMemory int `json:"max_memory,omitempty"`
 }
 
@@ -77,9 +73,9 @@ type Provider struct {
 	Name     string       `json:"name,omitempty"`
 	Disabled bool         `json:"disabled,omitempty"`
 
-	// Remote providers
+	// Cloud models come from the provider, never from desktop.json.
 	Token  string   `json:"token,omitempty"`
-	Models []string `json:"models,omitempty"`
+	Models []string `json:"-"`
 
 	// Local model served by wingman-engine
 	Local *Local `json:"local,omitempty"`
@@ -119,7 +115,6 @@ func (p Provider) ModelIDs() []string {
 func Default() Settings {
 	return Settings{
 		Server: Server{Address: DefaultAddress},
-		Engine: Engine{MaxLoaded: 1},
 	}
 }
 
@@ -130,6 +125,9 @@ func DefaultBackend() string {
 	return "cpu"
 }
 
+// Keep rolling aliases and dated snapshots out of cached catalogs.
+var snapshotID = regexp.MustCompile(`(?i)(^|[-_.:])(latest|20\d{2}[-_.]?\d{2}[-_.]?\d{2}|\d{2}-20\d{2}|\d{4})([-_.:]|$)`)
+
 // Normalize fills defaults and assigns IDs to new providers.
 func (s *Settings) Normalize() {
 	s.Server.Address = strings.TrimSpace(s.Server.Address)
@@ -137,9 +135,6 @@ func (s *Settings) Normalize() {
 		s.Server.Address = DefaultAddress
 	}
 	s.Server.Token = strings.TrimSpace(s.Server.Token)
-	if s.Engine.MaxLoaded < 0 {
-		s.Engine.MaxLoaded = 0
-	}
 
 	for i := range s.Providers {
 		p := &s.Providers[i]
@@ -153,7 +148,7 @@ func (s *Settings) Normalize() {
 		seen := map[string]bool{}
 		for _, m := range p.Models {
 			m = strings.TrimSpace(m)
-			if m == "" || seen[m] {
+			if m == "" || seen[m] || snapshotID.MatchString(m) {
 				continue
 			}
 			seen[m] = true
@@ -343,6 +338,7 @@ func Open(path string) (*Store, error) {
 	if err := json.Unmarshal(data, &loaded); err != nil {
 		return nil, fmt.Errorf("%s: %w", path, err)
 	}
+	s.loadModels(&loaded)
 	loaded.Normalize()
 	s.current = loaded
 
@@ -369,37 +365,39 @@ func (s *Store) Save(next Settings) (Settings, error) {
 		return Settings{}, err
 	}
 
-	data, err := json.MarshalIndent(next, "", "  ")
-	if err != nil {
-		return Settings{}, err
-	}
-
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	if err := os.MkdirAll(filepath.Dir(s.path), 0o700); err != nil {
+	if err := writeJSON(s.path, next); err != nil {
 		return Settings{}, err
 	}
+	s.current = next
+	s.cacheModels()
+	return next.Clone(), nil
+}
 
-	f, err := os.CreateTemp(filepath.Dir(s.path), ".settings-*.json")
+func writeJSON(path string, value any) error {
+	data, err := json.MarshalIndent(value, "", "  ")
 	if err != nil {
-		return Settings{}, err
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return err
+	}
+	f, err := os.CreateTemp(filepath.Dir(path), ".settings-*.json")
+	if err != nil {
+		return err
 	}
 	defer os.Remove(f.Name())
 
 	if _, err := f.Write(append(data, '\n')); err != nil {
 		f.Close()
-		return Settings{}, err
+		return err
 	}
 	if err := f.Close(); err != nil {
-		return Settings{}, err
+		return err
 	}
-	if err := os.Rename(f.Name(), s.path); err != nil {
-		return Settings{}, err
-	}
-
-	s.current = next
-	return next.Clone(), nil
+	return os.Rename(f.Name(), path)
 }
 
 func (s Settings) Clone() Settings {

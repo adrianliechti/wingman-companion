@@ -2,10 +2,10 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { chat } from '@tanstack/ai';
 import { openaiCompatibleText } from '@tanstack/ai-openai/compatible';
 import { stream, useChat, type UIMessage } from '@tanstack/ai-react';
-import { ChevronRight, Download, ImagePlus, MessageSquare, SquarePen } from 'lucide-react';
+import { Boxes, ChevronRight, Download, ImagePlus, MessageSquare, SquarePen } from 'lucide-react';
 import { api, type GatewayModel, type View } from '../api';
 import { ChatComposer } from '../components/ChatComposer';
-import { Select, Spinner } from '../components/ui';
+import { IconButton, Select, Spinner } from '../components/ui';
 import { useImageGeneration } from '../imageGeneration';
 import { useLive, useViewCommand } from '../live';
 
@@ -96,11 +96,8 @@ export function ChatWindow() {
             onChange={select}
           />
         )}
-        <button
-          type="button"
-          className="btn btn-ghost btn-icon"
-          title="New chat"
-          aria-label="New chat"
+        <IconButton
+          label="New chat"
           disabled={messages.length === 0}
           onClick={() => {
             stop();
@@ -109,7 +106,7 @@ export function ChatWindow() {
           }}
         >
           <SquarePen />
-        </button>
+        </IconButton>
       </header>
 
       {!model ? (
@@ -247,8 +244,14 @@ function Message({ message, onImageLoad }: { message: UIMessage; onImageLoad?: (
               />
               <figcaption className="mt-1 flex items-center justify-between gap-2 text-xs text-fg-dim">
                 <span className="truncate">{message.name}</span>
-                <a className="btn btn-ghost text-xs" href={p.source.value} download={`wingman-${message.id}.${format}`}>
-                  <Download /> Save {format.toUpperCase()}
+                <a
+                  className="btn btn-ghost btn-icon"
+                  title={`Save ${format.toUpperCase()}`}
+                  aria-label={`Save ${format.toUpperCase()}`}
+                  href={p.source.value}
+                  download={`wingman-${message.id}.${format}`}
+                >
+                  <Download />
                 </a>
               </figcaption>
             </figure>
@@ -305,11 +308,11 @@ function NoModels({ loading }: { loading: boolean }) {
     <div className="flex flex-1 flex-col items-center justify-center gap-3 px-6 pb-10 text-center">
       <span className="text-sm font-medium">No models to chat with</span>
       <span className="max-w-sm text-xs text-fg-dim">
-        Put model folders into your models folder, or add an OpenAI, Anthropic or Gemini key.
+        Open Models to download a model, add a folder or connect a cloud provider.
       </span>
-      <button type="button" className="btn btn-primary" onClick={() => showSettings('models')}>
-        Open Models
-      </button>
+      <IconButton className="btn-primary" label="Open Models" onClick={() => showSettings('models')}>
+        <Boxes />
+      </IconButton>
     </div>
   );
 }

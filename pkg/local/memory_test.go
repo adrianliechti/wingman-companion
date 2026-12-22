@@ -118,3 +118,27 @@ func TestSystemMemory(t *testing.T) {
 		t.Fatalf("50%% budget %d is not below 75%% budget %d", half.Budget, m.Budget)
 	}
 }
+
+func TestEstimateIncludesOptions(t *testing.T) {
+	i := museLike()
+	i.AssistantBytes = 1 << 30
+	opts := settings.Local{Bits: 4, KVBits: 8, Assistant: "assistant"}
+	tokens, bytes := i.Estimate(opts, 18e9)
+	if tokens != i.AutoContext(opts, 18e9) || bytes != i.WeightBytes[4]+i.AssistantBytes+i.Contexts[5].KVBytes[8] || bytes > 18e9 {
+		t.Fatalf("automatic estimate = %d tokens, %d bytes", tokens, bytes)
+	}
+	opts.Context = 8192
+	if n, b := i.Estimate(opts, 18e9); n != 8192 || b != i.WeightBytes[4]+i.AssistantBytes+i.Contexts[0].KVBytes[8] {
+		t.Fatalf("fixed estimate = %d tokens, %d bytes", n, b)
+	}
+	image := &Inspection{Supported: true, ImageGeneration: true, Bits: []int{0, 8, 4}, WeightBytes: map[int]int64{0: 32e9, 4: 22e9}}
+	if n, b := image.Estimate(settings.Local{Backend: "metal", Bits: 4}, 40e9); n != 0 || b != 22e9 {
+		t.Fatalf("image estimate = %d tokens, %d bytes", n, b)
+	}
+	if _, b := image.Estimate(settings.Local{Backend: "cpu", Bits: 4}, 40e9); b != 32e9 {
+		t.Fatalf("CPU image estimate = %d", b)
+	}
+	if _, b := (*Inspection)(nil).Estimate(opts, 18e9); b != 0 {
+		t.Fatalf("estimate without inspection = %d", b)
+	}
+}

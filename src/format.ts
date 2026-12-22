@@ -66,6 +66,7 @@ export function formatContext(tokens: number): string {
 
 interface Sizes {
   bits: number[];
+  image_generation?: boolean;
   weight_bytes: Record<string, number>;
   contexts: { tokens: number; kv_bytes: Record<string, number> }[];
   assistant_bytes?: number;
@@ -74,6 +75,7 @@ interface Sizes {
 
 interface Choice {
   bits: number;
+  backend?: string;
   kv_bits?: number;
   context?: number;
   assistant?: string;
@@ -82,9 +84,11 @@ interface Choice {
 
 /** Weights, KV cache and draft model at a context length; mirrors Inspection.MemoryBytes. */
 export function estimateMemory(sizes: Sizes, choice: Choice, tokens: number): number {
-  let bytes = sizes.weight_bytes[choice.bits] || sizes.weight_bytes[sizes.bits[0]] || 0;
+  const bits = sizes.image_generation && choice.backend === 'cpu' ? 0 : choice.bits;
+  let bytes = sizes.weight_bytes[bits] || sizes.weight_bytes[sizes.bits[0]] || 0;
+  if (!bytes || sizes.image_generation) return bytes;
   const kvBits = choice.kv_bits === 8 || choice.kv_bits === 4 ? choice.kv_bits : 32;
-  const size = sizes.contexts.find((c) => c.tokens >= tokens);
+  const size = sizes.contexts.find((c) => c.tokens >= tokens) ?? sizes.contexts.at(-1);
   if (size) bytes += size.kv_bytes[kvBits] ?? 0;
   if (choice.assistant) bytes += sizes.assistant_bytes ?? 0;
   if (choice.mtp) bytes += sizes.predictor_bytes ?? 0;

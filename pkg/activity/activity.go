@@ -189,6 +189,10 @@ func (h *Hub) Middleware(next http.Handler) http.Handler {
 		}
 
 		rec.Model = modelFromPath(r.URL.Path)
+		if r.Method == http.MethodGet && (r.URL.Path == "/v1/realtime" || r.URL.Path == "/v1/realtime/translations") {
+			rec.Stream = true
+			rec.Model = r.URL.Query().Get("model")
+		}
 		if peek, ok := peekBody(r); ok {
 			if rec.Model == "" {
 				rec.Model = peek.Model

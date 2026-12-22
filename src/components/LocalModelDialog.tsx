@@ -1,8 +1,8 @@
-import { useEffect, useState } from 'react';
-import { FolderOpen } from 'lucide-react';
+import { useEffect, useState, type ReactNode } from 'react';
+import { Check, FolderOpen, Plus, RotateCcw, Trash2 } from 'lucide-react';
 import { api, type Info, type Inspection, type LocalOptions, type Provider } from '../api';
 import { architectureName, autoContext, estimateMemory, formatBytes, formatContext } from '../format';
-import { Advanced, Dialog, ErrorText, Field, Segmented, Select, Spinner, SwitchField, type Option } from './ui';
+import { Advanced, Dialog, ErrorText, Field, IconButton, Segmented, Select, Spinner, SwitchField, type Option } from './ui';
 
 export const idleChoices: Option<number>[] = [
   { value: 60, label: '1 minute' },
@@ -36,24 +36,24 @@ function backendOptions(info?: Info, current?: string): Option<string>[] {
   return options;
 }
 
-/** Memory use against what this computer has. */
+/** Estimated share of the same budget the loader uses. */
 function MemoryUse({ bytes, info }: { bytes: number; info?: Info }) {
-  const total = info?.memory.total ?? 0;
-  const over = !!info?.memory.budget && bytes > info.memory.budget;
-  const share = total ? Math.min(1, bytes / total) : 0;
+  const budget = info?.memory.budget ?? 0;
+  const over = !!budget && bytes > budget;
+  const share = budget ? Math.min(1, bytes / budget) : 0;
 
   return (
     <div className="flex flex-col gap-1.5">
       <div className="flex items-baseline justify-between gap-2 text-xs">
         <span className={over ? 'font-medium text-warning' : 'text-fg-muted'}>
-          {over ? 'May not fit in memory' : 'Memory'}
+          {over ? 'Over budget · loads alone' : 'Estimated memory'}
         </span>
         <span className="tabular text-fg-muted">
           about {formatBytes(bytes)}
-          {total ? ` of ${formatBytes(total)}` : ''}
+          {budget ? ` of ${formatBytes(budget)} budget` : ''}
         </span>
       </div>
-      {total > 0 && (
+      {budget > 0 && (
         <div className="h-1 overflow-hidden rounded-full bg-bg-elevated">
           <div className={`h-full rounded-full ${over ? 'bg-warning' : 'bg-fg-dim'}`} style={{ width: `${share * 100}%` }} />
         </div>
@@ -63,11 +63,12 @@ function MemoryUse({ bytes, info }: { bytes: number; info?: Info }) {
 }
 
 /**
- * Adds a local model from a folder, or edits one. Name, context and idle
+ * Downloads a model, adds a folder or edits a model. Name, context and idle
  * unloading come first; the engine's tuning options sit under Advanced.
  */
 export function LocalModelDialog({
   info,
+  downloads,
   provider,
   defaults,
   onSave,
@@ -75,15 +76,18 @@ export function LocalModelDialog({
   onClose,
 }: {
   info?: Info;
+  downloads: ReactNode;
   provider?: Provider;
   defaults?: LocalOptions;
   onSave: (p: Provider) => Promise<void>;
   /** Removes the entry: back to defaults inside the models folder, gone outside it. */
-  onReset?: { label: string; run: () => Promise<void> };
+  onReset?: { remove: boolean; run: () => Promise<void> };
   onClose: () => void;
 }) {
   const initial = provider?.local ?? defaults;
   const adding = !initial;
+  const [source, setSource] = useState('download');
+  const showDownloads = adding && source === 'download';
 
   const [path, setPath] = useState(initial?.path ?? '');
   const [options, setOptions] = useState<LocalOptions>(
@@ -162,7 +166,7 @@ export function LocalModelDialog({
   const language = inspection?.supported && !inspection.image_generation ? inspection : undefined;
   const auto = language ? autoContext(language, options, budget) : 0;
   const context = options.context || auto;
-  const memory = language ? estimateMemory(language, options, context) : 0;
+  const memory = inspection?.supported ? estimateMemory(inspection, options, context) : 0;
 
   const contextOptions: Option<number>[] = language
     ? [
@@ -202,34 +206,16 @@ export function LocalModelDialog({
     </Field>
   );
 
-  return (
-    <Dialog
-      title={adding ? 'Add local model' : options.model || 'Local model'}
-      onClose={onClose}
-      width="max-w-lg"
-      footer={
-        <>
-          {onReset && (
-            <button type="button" className="btn btn-danger mr-auto" disabled={saving} onClick={() => run(onReset.run)}>
-              {onReset.label}
-            </button>
-          )}
-          <button type="button" className="btn btn-secondary" onClick={onClose}>
-            Cancel
-          </button>
-          <button type="button" className="btn btn-primary" disabled={!canSave} onClick={submit}>
-            {saving && <Spinner />}
-            {adding ? 'Add' : 'Save'}
-          </button>
-        </>
-      }
-    >
+  const content = showDownloads
+    ? downloads
+    : (
       <div className="flex flex-col gap-4">
         {adding && (
-          <Field label="Folder" hint="A model downloaded from Hugging Face.">
+          <Field label="Folder" hint="Choose a folder containing a downloaded model." group>
             <div className="flex gap-1.5">
               <input
                 className="input"
+                aria-label="Model folder"
                 value={path}
                 placeholder="/path/to/model"
                 onChange={(e) => setPath(e.target.value)}
@@ -240,10 +226,9 @@ export function LocalModelDialog({
                 spellCheck={false}
               />
               {info?.picker && (
-                <button type="button" className="btn btn-secondary" onClick={choose}>
+                <IconButton className="btn-secondary" label="Choose folder" onClick={choose}>
                   <FolderOpen />
-                  Choose…
-                </button>
+                </IconButton>
               )}
             </div>
           </Field>
@@ -284,6 +269,7 @@ export function LocalModelDialog({
                 />
               </Field>
             )}
+            {memory > 0 && <MemoryUse bytes={memory} info={info} />}
             {folder}
           </>
         )}
@@ -359,6 +345,45 @@ export function LocalModelDialog({
           </>
         )}
       </div>
+    );
+
+  return (
+    <Dialog
+      title={adding ? 'Add local model' : options.model || 'Local model'}
+      onClose={onClose}
+      width="max-w-lg"
+      headerAction={adding && (
+        <div className="w-48">
+          <Segmented
+            label="Model source"
+            value={source}
+            options={[
+              { value: 'download', label: 'Download' },
+              { value: 'folder', label: 'From folder' },
+            ]}
+            onChange={setSource}
+          />
+        </div>
+      )}
+      footer={!showDownloads && (
+        <>
+          {onReset && (
+            <IconButton
+              className={onReset.remove ? 'btn-danger mr-auto' : 'btn-ghost mr-auto'}
+              label={onReset.remove ? 'Remove' : 'Reset to defaults'}
+              disabled={saving}
+              onClick={() => run(onReset.run)}
+            >
+              {onReset.remove ? <Trash2 /> : <RotateCcw />}
+            </IconButton>
+          )}
+          <IconButton className="btn-primary" label={adding ? 'Add' : 'Save'} disabled={!canSave} onClick={submit}>
+            {saving ? <Spinner /> : adding ? <Plus /> : <Check />}
+          </IconButton>
+        </>
+      )}
+    >
+      {content}
     </Dialog>
   );
 }

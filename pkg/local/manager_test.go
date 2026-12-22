@@ -124,7 +124,7 @@ func TestLoadsOnFirstRequest(t *testing.T) {
 	m := NewManager(o.open)
 	defer m.Close(t.Context())
 
-	m.Sync(1, []Config{{Model: "a", Path: "/a"}})
+	m.Sync(1<<30, []Config{{Model: "a", MemoryBytes: 1 << 30, Path: "/a"}})
 
 	if got := state(m, "a"); got != StateUnloaded {
 		t.Fatalf("state before request = %s", got)
@@ -155,7 +155,7 @@ func TestConcurrentRequestsShareOneLoad(t *testing.T) {
 	m := NewManager(o.open)
 	defer m.Close(t.Context())
 
-	m.Sync(1, []Config{{Model: "a", Path: "/a"}})
+	m.Sync(1<<30, []Config{{Model: "a", MemoryBytes: 1 << 30, Path: "/a"}})
 
 	var wg sync.WaitGroup
 	for range 8 {
@@ -183,7 +183,7 @@ func TestIdleTimeoutUnloads(t *testing.T) {
 	m.now = func() time.Time { return time.Unix(0, clock.Load()) }
 	m.mu.Unlock()
 
-	m.Sync(1, []Config{{Model: "a", Path: "/a", IdleTimeout: time.Minute}})
+	m.Sync(1<<30, []Config{{Model: "a", MemoryBytes: 1 << 30, Path: "/a", IdleTimeout: time.Minute}})
 
 	if _, err := complete(t, m, "a"); err != nil {
 		t.Fatal(err)
@@ -226,7 +226,7 @@ func TestEvictsLeastRecentlyUsed(t *testing.T) {
 	m := NewManager(o.open)
 	defer m.Close(t.Context())
 
-	m.Sync(1, []Config{{Model: "a", Path: "/a"}, {Model: "b", Path: "/b"}})
+	m.Sync(1<<30, []Config{{Model: "a", MemoryBytes: 1 << 30, Path: "/a"}, {Model: "b", MemoryBytes: 1 << 30, Path: "/b"}})
 
 	if _, err := complete(t, m, "a"); err != nil {
 		t.Fatal(err)
@@ -252,7 +252,7 @@ func TestWaitsForBusyModelBeforeEvicting(t *testing.T) {
 	m := NewManager(o.open)
 	defer m.Close(t.Context())
 
-	m.Sync(1, []Config{{Model: "a", Path: "/a"}, {Model: "b", Path: "/b"}})
+	m.Sync(1<<30, []Config{{Model: "a", MemoryBytes: 1 << 30, Path: "/a"}, {Model: "b", MemoryBytes: 1 << 30, Path: "/b"}})
 
 	aDone := make(chan error, 1)
 	go func() {
@@ -300,7 +300,7 @@ func TestLoadErrorIsReportedAndRetried(t *testing.T) {
 	m := NewManager(o.open)
 	defer m.Close(t.Context())
 
-	m.Sync(1, []Config{{Model: "a", Path: "/a"}})
+	m.Sync(1<<30, []Config{{Model: "a", MemoryBytes: 1 << 30, Path: "/a"}})
 
 	if _, err := complete(t, m, "a"); err == nil || err.Error() != "bad checkpoint" {
 		t.Fatalf("err = %v", err)
@@ -323,7 +323,7 @@ func TestSyncKeepsUnchangedAndReleasesRemoved(t *testing.T) {
 	m := NewManager(o.open)
 	defer m.Close(t.Context())
 
-	m.Sync(2, []Config{{Model: "a", Path: "/a"}, {Model: "b", Path: "/b"}})
+	m.Sync(2<<30, []Config{{Model: "a", MemoryBytes: 1 << 30, Path: "/a"}, {Model: "b", MemoryBytes: 1 << 30, Path: "/b"}})
 
 	if _, err := complete(t, m, "a"); err != nil {
 		t.Fatal(err)
@@ -333,7 +333,7 @@ func TestSyncKeepsUnchangedAndReleasesRemoved(t *testing.T) {
 	}
 
 	// a keeps its engine with a new idle timeout; b is removed.
-	m.Sync(2, []Config{{Model: "a", Path: "/a", IdleTimeout: time.Hour}})
+	m.Sync(2<<30, []Config{{Model: "a", MemoryBytes: 1 << 30, Path: "/a", IdleTimeout: time.Hour}})
 
 	if got := state(m, "a"); got != StateReady {
 		t.Fatalf("a = %s", got)
@@ -341,7 +341,7 @@ func TestSyncKeepsUnchangedAndReleasesRemoved(t *testing.T) {
 	waitFor(t, "b closed", func() bool { return o.opened[1].closed.Load() })
 
 	// Changing the engine options reloads.
-	m.Sync(2, []Config{{Model: "a", Path: "/a", Options: engine.Options{KVBits: 8}}})
+	m.Sync(2<<30, []Config{{Model: "a", MemoryBytes: 1 << 30, Path: "/a", Options: engine.Options{KVBits: 8}}})
 	waitFor(t, "old a closed", func() bool { return o.opened[0].closed.Load() })
 
 	if _, err := complete(t, m, "a"); err != nil {
@@ -357,7 +357,7 @@ func TestManualLoadAndUnload(t *testing.T) {
 	m := NewManager(o.open)
 	defer m.Close(t.Context())
 
-	m.Sync(1, []Config{{Model: "a", Path: "/a"}})
+	m.Sync(1<<30, []Config{{Model: "a", MemoryBytes: 1 << 30, Path: "/a"}})
 
 	if err := m.Load("a"); err != nil {
 		t.Fatal(err)
@@ -381,13 +381,13 @@ func (waitingRenderer) Render(ctx context.Context, _ string, _ *provider.RenderO
 	return nil, ctx.Err()
 }
 
-func TestRendererSharesResidentLimitAndReleasesOnCancel(t *testing.T) {
+func TestRendererSharesMemoryBudgetAndReleasesOnCancel(t *testing.T) {
 	o := &fakeOpener{}
 	m := NewManager(o.open)
 	ctx, cancel := context.WithCancel(t.Context())
 	defer m.Close(t.Context())
 	defer cancel()
-	m.Sync(1, []Config{{Model: "chat"}, {Model: "paint", ImageGeneration: true}})
+	m.Sync(1<<30, []Config{{Model: "chat", MemoryBytes: 1 << 30}, {Model: "paint", MemoryBytes: 1 << 30, ImageGeneration: true}})
 	if _, err := complete(t, m, "chat"); err != nil {
 		t.Fatal(err)
 	}
@@ -403,10 +403,10 @@ func TestRendererSharesResidentLimitAndReleasesOnCancel(t *testing.T) {
 	}()
 	waitFor(t, "renderer", func() bool { return state(m, "paint") == StateReady })
 	if state(m, "chat") != StateUnloaded || o.count() != 1 || !o.opened[0].closed.Load() {
-		t.Fatal("renderer did not take the chat model's slot")
+		t.Fatal("renderer did not reclaim the chat model's memory")
 	}
 	if m.Statuses()[1].Active != 1 || !errors.Is(m.Unload("paint"), ErrBusy) {
-		t.Fatal("generation should hold the slot until it finishes")
+		t.Fatal("generation should reserve memory until it finishes")
 	}
 	cancel()
 	if err := <-done; !errors.Is(err, context.Canceled) {
@@ -422,7 +422,7 @@ func TestCloseUnloadsEverything(t *testing.T) {
 	o := &fakeOpener{}
 	m := NewManager(o.open)
 
-	m.Sync(2, []Config{{Model: "a", Path: "/a"}, {Model: "b", Path: "/b"}})
+	m.Sync(2<<30, []Config{{Model: "a", MemoryBytes: 1 << 30, Path: "/a"}, {Model: "b", MemoryBytes: 1 << 30, Path: "/b"}})
 	complete(t, m, "a")
 	complete(t, m, "b")
 
@@ -454,9 +454,9 @@ func TestAutoContextAtLoad(t *testing.T) {
 	defer m.Close(t.Context())
 
 	calls := 0
-	m.Sync(1, []Config{
-		{Model: "auto", Path: "/a", AutoContext: func() int { calls++; return 65536 }},
-		{Model: "fixed", Path: "/b", Options: engine.Options{Context: 8192}, AutoContext: func() int { return 1 }},
+	m.Sync(1<<30, []Config{
+		{Model: "auto", MemoryBytes: 1 << 30, Path: "/a", AutoContext: func() int { calls++; return 65536 }},
+		{Model: "fixed", MemoryBytes: 1 << 30, Path: "/b", Options: engine.Options{Context: 8192}, AutoContext: func() int { return 1 }},
 	})
 
 	if calls != 0 {
@@ -482,4 +482,132 @@ func TestAutoContextAtLoad(t *testing.T) {
 			t.Fatalf("%s reports context %d", s.Model, s.Context)
 		}
 	}
+}
+
+func TestMemoryBudgetEvictsOnlyWhatIsNeeded(t *testing.T) {
+	o := &fakeOpener{}
+	m := NewManager(o.open)
+	defer m.Close(t.Context())
+	m.Sync(10<<30, []Config{
+		{Model: "a", MemoryBytes: 2 << 30}, {Model: "b", MemoryBytes: 3 << 30},
+		{Model: "c", MemoryBytes: 5 << 30}, {Model: "d", MemoryBytes: 7 << 30},
+		{Model: "huge", MemoryBytes: 12 << 30}, {Model: "unknown"},
+	})
+	load := func(id string) {
+		t.Helper()
+		if _, err := complete(t, m, id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, id := range []string{"a", "b", "c", "b"} {
+		load(id)
+	}
+	if o.count() != 3 || state(m, "a") != StateReady || state(m, "c") != StateReady {
+		t.Fatal("three models should fit in exactly 10 GiB")
+	}
+	if s := m.Statuses()[2]; s.MemoryBytes != 5<<30 {
+		t.Fatalf("reported estimate %d", s.MemoryBytes)
+	}
+	// a and c are oldest. Together they free exactly enough for d.
+	load("d")
+	if state(m, "a") != StateUnloaded || state(m, "c") != StateUnloaded || state(m, "b") != StateReady || state(m, "d") != StateReady {
+		t.Fatalf("wrong models retained: %+v", m.Statuses())
+	}
+	for _, id := range []string{"huge", "unknown"} {
+		load(id)
+		for _, s := range m.Statuses() {
+			if (s.State == StateReady) != (s.Model == id) {
+				t.Fatalf("%s should run alone: %+v", id, s)
+			}
+		}
+		load("a")
+		if state(m, id) != StateUnloaded {
+			t.Fatalf("%s should release the full budget", id)
+		}
+	}
+}
+
+func TestBudgetReductionProtectsActiveRequests(t *testing.T) {
+	m := NewManager((&fakeOpener{}).open)
+	defer m.Close(t.Context())
+	configs := []Config{{Model: "a", MemoryBytes: 4 << 30}, {Model: "b", MemoryBytes: 5 << 30}, {Model: "c", MemoryBytes: 1 << 30}}
+	m.Sync(10<<30, configs)
+	a, _ := m.Model("a")
+	b, _ := m.Model("b")
+	if err := a.acquire(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.acquire(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := complete(t, m, "c"); err != nil {
+		t.Fatal(err)
+	}
+	m.Sync(6<<30, configs)
+	waitFor(t, "idle model evicted on budget change", func() bool { return state(m, "c") == StateUnloaded })
+	if state(m, "a") != StateReady || state(m, "b") != StateReady {
+		t.Fatal("busy engines evicted")
+	}
+	b.release()
+	waitFor(t, "b released after request", func() bool { return state(m, "b") == StateUnloaded })
+	a.release()
+	if state(m, "a") != StateReady {
+		t.Fatal("a still fits")
+	}
+}
+
+type delayedCloseEngine struct {
+	fakeEngine
+	closeStarted chan struct{}
+	finishClose  chan struct{}
+}
+
+func (e *delayedCloseEngine) Close() {
+	close(e.closeStarted)
+	<-e.finishClose
+}
+
+func TestMemoryReservedUntilEngineCloses(t *testing.T) {
+	open := make(chan struct{})
+	e := &delayedCloseEngine{closeStarted: make(chan struct{}), finishClose: make(chan struct{})}
+	m := NewManager(func(string, engine.Options) (Engine, error) {
+		<-open
+		return e, nil
+	})
+	defer m.Close(t.Context())
+	unblockOpen := sync.OnceFunc(func() { close(open) })
+	unblockClose := sync.OnceFunc(func() { close(e.finishClose) })
+	defer unblockClose()
+	defer unblockOpen()
+
+	m.Sync(10<<30, []Config{{Model: "a", MemoryBytes: 7 << 30}})
+	if err := m.Load("a"); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "engine to start loading", func() bool { return state(m, "a") == StateLoading })
+	checkRoom := func() {
+		t.Helper()
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		if !m.makeRoomLocked(3<<30) || m.makeRoomLocked(4<<30) {
+			t.Fatal("expected exactly 3 GiB available")
+		}
+	}
+	checkRoom()
+	// Removing an engine during load must keep its reservation until Close returns.
+	m.Sync(10<<30, nil)
+	checkRoom()
+	unblockOpen()
+	select {
+	case <-e.closeStarted:
+	case <-time.After(5 * time.Second):
+		t.Fatal("removed engine was not closed")
+	}
+	checkRoom()
+	unblockClose()
+	waitFor(t, "memory released", func() bool {
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		return m.makeRoomLocked(10 << 30)
+	})
 }

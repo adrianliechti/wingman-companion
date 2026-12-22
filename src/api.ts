@@ -23,13 +23,14 @@ export interface Provider {
   token?: string;
   token_hint?: string;
   models?: string[];
+  refresh_models?: boolean;
   local?: LocalOptions;
 }
 
 export interface Settings {
   server: { address: string; token?: string };
   /** max_memory is the percent of physical memory local models may use; 0 means 75. */
-  engine: { max_loaded: number; max_memory?: number };
+  engine: { max_memory?: number };
   providers: Provider[];
 }
 
@@ -63,6 +64,7 @@ export interface LocalStatus {
   last_used?: string;
   unload_at?: string;
   load_seconds?: number;
+  memory_bytes?: number;
   context?: number;
   idle_timeout: number;
 }
@@ -109,14 +111,6 @@ export interface UsageRow {
 /** The window's views. */
 export type View = 'activity' | 'models' | 'general';
 
-export interface CatalogModel {
-  id: string;
-  name?: string;
-  type?: string;
-  /** The newest model of a current model family, offered by default. */
-  latest?: boolean;
-}
-
 export interface Inspection {
   path: string;
   supported: boolean;
@@ -148,6 +142,15 @@ export interface Discovered extends Inspection {
 export interface DiscoveredList {
   dir: string;
   models: Discovered[];
+}
+
+export interface DownloadModel {
+  id: string;
+  repo: string;
+  size: number;
+  bytes: number;
+  state: 'available' | 'downloading' | 'paused' | 'failed' | 'installed' | 'blocked';
+  error?: string;
 }
 
 export interface Info {
@@ -188,15 +191,18 @@ async function request<T>(method: string, path: string, body?: unknown, signal?:
 export const api = {
   info: () => request<Info>('GET', '/api/info'),
   settings: () => request<Settings>('GET', '/api/settings'),
-  saveSettings: (s: Settings) => request<Settings>('PUT', '/api/settings', s),
-
-  catalog: (type: RemoteType, token: string, providerId?: string) =>
-    request<{ models: CatalogModel[] }>('POST', '/api/catalog', { type, token, provider_id: providerId }),
+  saveSettings: (s: Settings) => request<Settings>('PUT', '/api/settings', {
+    ...s,
+    providers: s.providers.map(({ models, token_hint, ...provider }) => provider),
+  }),
 
   inspect: (path: string) => request<Inspection>('POST', '/api/local/inspect', { path }),
   pickFolder: () => request<{ path: string }>('POST', '/api/local/pick'),
   discovered: () => request<DiscoveredList>('GET', '/api/local/discovered'),
   rescan: () => request<DiscoveredList>('POST', '/api/local/rescan'),
+  downloads: () => request<DownloadModel[]>('GET', '/api/local/downloads'),
+  download: (id: string, pause: boolean) =>
+    request<DownloadModel[]>(pause ? 'DELETE' : 'POST', `/api/local/downloads/${encodeURIComponent(id)}`),
   unload: (model: string) => request<void>('POST', `/api/local/models/${encodeURIComponent(model)}/unload`),
 
   generateImage: async (model: string, prompt: string, aspect: string, resolution: string | undefined, signal: AbortSignal) => {

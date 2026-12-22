@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
 import { ArrowUp, ImagePlus, Paperclip, Square, X } from 'lucide-react';
 import type { GatewayModel } from '../api';
-import { ErrorText, Select, Spinner } from './ui';
+import { ErrorText, IconButton, Select, Spinner } from './ui';
 
 const imageTypes = ['image/png', 'image/jpeg', 'image/gif'];
 const aspects = [
@@ -155,6 +155,7 @@ export function ChatComposer({
                     type="button"
                     className="absolute -top-1 -right-1 rounded-full border border-border bg-bg p-0.5 hover:bg-bg-hover"
                     aria-label={`Remove ${a.name}`}
+                    title={`Remove ${a.name}`}
                     onClick={() => setAttachments((current) => current.filter((item) => item !== a))}
                   >
                     <X className="size-3" />
@@ -177,9 +178,9 @@ export function ChatComposer({
                     e.target.value = '';
                   }}
                 />
-                <button type="button" className="btn btn-ghost btn-icon" title="Attach images" aria-label="Attach images" disabled={reading} onClick={() => picker.current?.click()}>
+                <IconButton label="Attach images" disabled={reading} onClick={() => picker.current?.click()}>
                   {reading ? <Spinner /> : <Paperclip />}
-                </button>
+                </IconButton>
               </>
             )}
             <textarea
@@ -197,13 +198,13 @@ export function ChatComposer({
               }}
             />
             {loading ? (
-              <button type="button" className="btn btn-secondary btn-icon rounded-lg" title="Stop" aria-label="Stop" onClick={onStop}>
+              <IconButton className="btn-secondary rounded-lg" label="Stop" onClick={onStop}>
                 <Square className="fill-current" />
-              </button>
+              </IconButton>
             ) : (
-              <button type="button" className="btn btn-primary btn-icon rounded-lg" title={action} aria-label={action} disabled={!canSend} onClick={send}>
+              <IconButton className="btn-primary rounded-lg" label={action} disabled={!canSend} onClick={send}>
                 {generating ? <ImagePlus /> : <ArrowUp />}
-              </button>
+              </IconButton>
             )}
           </div>
         </div>

@@ -56,8 +56,22 @@ type Gateway struct {
 
 type handler struct {
 	http.Handler
-	loopback bool
-	token    bool
+	loopback        bool
+	token           bool
+	defaultRealtime string
+}
+
+// Route an omitted model through the same instrumented provider as an
+// explicit one. Wingman stores a separate reference to the original default.
+func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if h.defaultRealtime != "" && r.URL.Path == "/v1/realtime" {
+		q := r.URL.Query()
+		if q.Get("model") == "" && q.Get("intent") != "transcription" {
+			q.Set("model", h.defaultRealtime)
+			r.URL.RawQuery = q.Encode()
+		}
+	}
+	h.Handler.ServeHTTP(w, r)
 }
 
 func New(hub *activity.Hub, locals *local.Manager) *Gateway {
@@ -118,6 +132,8 @@ func (g *Gateway) ApplyWithDiscovered(s settings.Settings, found []local.Found) 
 
 	var models []Model
 	var locals []local.Config
+	defaultRealtime, _ := cfg.Realtime("")
+	var defaultRealtimeID string
 	budget := local.SystemMemory(s.Engine.MemoryPercent()).Budget
 
 	for _, p := range s.Providers {
@@ -133,9 +149,11 @@ func (g *Gateway) ApplyWithDiscovered(s settings.Settings, found []local.Found) 
 			if report == nil {
 				report, _ = local.Inspect(l.Path)
 			}
+			context, memory := report.Estimate(l, budget)
 			locals = append(locals, local.Config{
 				Model:           l.Model,
 				Path:            l.Path,
+				MemoryBytes:     memory,
 				Vision:          report != nil && report.Vision,
 				ImageGeneration: report != nil && report.ImageGeneration,
 				Options: engine.Options{
@@ -143,7 +161,7 @@ func (g *Gateway) ApplyWithDiscovered(s settings.Settings, found []local.Found) 
 					Bits:       l.Bits,
 					ExpertBits: l.ExpertBits,
 					KVBits:     l.KVBits,
-					Context:    l.Context,
+					Context:    context,
 					MTP:        l.MTP,
 					DFlash2:    l.Assistant,
 				},
@@ -168,13 +186,21 @@ func (g *Gateway) ApplyWithDiscovered(s settings.Settings, found []local.Found) 
 				if r, err := cfg.Renderer(id); err == nil {
 					cfg.RegisterRenderer(id, g.hub.Renderer(id, p.Label(), r))
 				}
+			case config.ModelTypeRealtime, config.ModelTypeTranscriber:
+				// OpenAI also registers file transcription models for realtime.
+				if rt, err := cfg.Realtime(id); err == nil {
+					if rt == defaultRealtime {
+						defaultRealtimeID = id
+					}
+					cfg.RegisterRealtime(id, g.hub.Realtime(id, p.Label(), rt))
+				}
 			}
 
 			models = append(models, Model{ID: id, Type: string(t), Provider: p.Label(), Kind: "remote"})
 		}
 	}
 
-	g.locals.Sync(s.Engine.MaxLoaded, locals)
+	g.locals.Sync(budget, locals)
 
 	for _, l := range locals {
 		m, ok := g.locals.Model(l.Model)
@@ -200,9 +226,10 @@ func (g *Gateway) ApplyWithDiscovered(s settings.Settings, found []local.Found) 
 	}
 
 	g.handler.Store(&handler{
-		Handler:  g.hub.Middleware(srv),
-		loopback: isLoopback(s.Server.Address),
-		token:    s.Server.Token != "",
+		Handler:         g.hub.Middleware(srv),
+		loopback:        isLoopback(s.Server.Address),
+		token:           s.Server.Token != "",
+		defaultRealtime: defaultRealtimeID,
 	})
 
 	if g.cfg != nil {
