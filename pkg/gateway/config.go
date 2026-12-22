@@ -7,7 +7,7 @@ import (
 	"os"
 	"strings"
 
-	"github.com/adrianliechti/wingman-desktop/pkg/settings"
+	"github.com/adrianliechti/wingman-companion/pkg/settings"
 	"github.com/adrianliechti/wingman/config"
 )
 
@@ -32,7 +32,7 @@ func parseConfig(s settings.Settings) (*config.Config, error) {
 			buf.WriteString(", ")
 		}
 
-		key := fmt.Sprintf("WINGMAN_DESKTOP_TOKEN_%d", n)
+		key := fmt.Sprintf("WINGMAN_COMPANION_TOKEN_%d", n)
 		env[key] = p.Token
 		n++
 
@@ -57,7 +57,7 @@ func parseConfig(s settings.Settings) (*config.Config, error) {
 
 	buf.WriteString("]}\n")
 
-	f, err := os.CreateTemp("", "wingman-desktop-*.yaml")
+	f, err := os.CreateTemp("", "wingman-companion-*.yaml")
 	if err != nil {
 		return nil, err
 	}

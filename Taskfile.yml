@@ -85,6 +85,7 @@ tasks:
     vars:
       APP: /Applications/Wingman.app
     cmds:
+      - codesign --verify --strict app/build/bin/Wingman.app
       # Quit a running copy first: it saves usage and unloads models on the way out.
       - |
         process="^{{.APP}}/Contents/MacOS/Wingman( |$)"
@@ -100,6 +101,7 @@ tasks:
         fi
       - rm -rf "{{.APP}}"
       - cp -R app/build/bin/Wingman.app "{{.APP}}"
+      - codesign --verify --strict "{{.APP}}"
       - open "{{.APP}}"
 
   install:windows:

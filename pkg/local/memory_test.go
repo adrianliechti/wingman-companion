@@ -5,7 +5,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/adrianliechti/wingman-desktop/pkg/settings"
+	"github.com/adrianliechti/wingman-companion/pkg/settings"
 )
 
 // Muse Glimmer 1.5 30B INT4 as wingman-engine reports it: 39 of 52 layers

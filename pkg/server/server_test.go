@@ -11,11 +11,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/adrianliechti/wingman-desktop/pkg/activity"
-	"github.com/adrianliechti/wingman-desktop/pkg/catalog"
-	"github.com/adrianliechti/wingman-desktop/pkg/gateway"
-	"github.com/adrianliechti/wingman-desktop/pkg/local"
-	"github.com/adrianliechti/wingman-desktop/pkg/settings"
+	"github.com/adrianliechti/wingman-companion/pkg/activity"
+	"github.com/adrianliechti/wingman-companion/pkg/catalog"
+	"github.com/adrianliechti/wingman-companion/pkg/gateway"
+	"github.com/adrianliechti/wingman-companion/pkg/local"
+	"github.com/adrianliechti/wingman-companion/pkg/settings"
 )
 
 func newTestServer(t *testing.T) (*Server, *settings.Store) {

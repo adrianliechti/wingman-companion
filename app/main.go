@@ -5,8 +5,8 @@ import (
 	"log"
 	"os"
 
-	desktop "github.com/adrianliechti/wingman-desktop"
-	"github.com/adrianliechti/wingman-desktop/pkg/app"
+	companion "github.com/adrianliechti/wingman-companion"
+	"github.com/adrianliechti/wingman-companion/pkg/app"
 
 	shell "github.com/adrianliechti/go-shell"
 )
@@ -18,7 +18,7 @@ var trayIcon []byte
 
 func main() {
 	a, err := app.Start(app.Options{
-		UI:         desktop.DistFS,
+		UI:         companion.DistFS,
 		ShowWindow: shell.ShowWindow,
 		// Chats open independently. ShowWindow should only find Settings.
 		NewWindow: func(params map[string]string) error {

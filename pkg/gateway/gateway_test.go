@@ -17,9 +17,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/adrianliechti/wingman-desktop/pkg/activity"
-	"github.com/adrianliechti/wingman-desktop/pkg/local"
-	"github.com/adrianliechti/wingman-desktop/pkg/settings"
+	"github.com/adrianliechti/wingman-companion/pkg/activity"
+	"github.com/adrianliechti/wingman-companion/pkg/local"
+	"github.com/adrianliechti/wingman-companion/pkg/settings"
 	engine "github.com/adrianliechti/wingman-engine"
 )
 

@@ -11,8 +11,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/adrianliechti/wingman-desktop/pkg/catalog"
-	"github.com/adrianliechti/wingman-desktop/pkg/settings"
+	"github.com/adrianliechti/wingman-companion/pkg/catalog"
+	"github.com/adrianliechti/wingman-companion/pkg/settings"
 )
 
 func TestRepointedModelLinkReplacesEngine(t *testing.T) {

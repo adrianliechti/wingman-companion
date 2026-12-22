@@ -1,4 +1,4 @@
-module github.com/adrianliechti/wingman-desktop
+module github.com/adrianliechti/wingman-companion
 
 go 1.27.5
 

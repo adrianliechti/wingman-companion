@@ -1,4 +1,4 @@
-package desktop
+package companion
 
 import (
 	"embed"

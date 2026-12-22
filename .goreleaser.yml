@@ -41,7 +41,7 @@ changelog:
 release:
   github:
     owner: adrianliechti
-    name: wingman-desktop
+    name: wingman-companion
 
 # Each archive gets a GUI installer manifest, with no command-line shim.
 publishers:

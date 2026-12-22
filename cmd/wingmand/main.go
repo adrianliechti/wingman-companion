@@ -14,9 +14,9 @@ import (
 	"os/signal"
 	"syscall"
 
-	desktop "github.com/adrianliechti/wingman-desktop"
-	"github.com/adrianliechti/wingman-desktop/pkg/app"
-	"github.com/adrianliechti/wingman-desktop/pkg/gateway"
+	companion "github.com/adrianliechti/wingman-companion"
+	"github.com/adrianliechti/wingman-companion/pkg/app"
+	"github.com/adrianliechti/wingman-companion/pkg/gateway"
 )
 
 func main() {
@@ -24,7 +24,7 @@ func main() {
 	uiFlag := flag.String("ui", "", "also serve the UI and its API on this loopback address, e.g. 127.0.0.1:4243 (no authentication)")
 	flag.Parse()
 
-	a, err := app.Start(app.Options{SettingsPath: *settingsFlag, UI: desktop.DistFS})
+	a, err := app.Start(app.Options{SettingsPath: *settingsFlag, UI: companion.DistFS})
 	if err != nil {
 		log.Fatal(err)
 	}

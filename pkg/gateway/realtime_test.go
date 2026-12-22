@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/adrianliechti/wingman-desktop/pkg/activity"
+	"github.com/adrianliechti/wingman-companion/pkg/activity"
 	"github.com/gorilla/websocket"
 )
 

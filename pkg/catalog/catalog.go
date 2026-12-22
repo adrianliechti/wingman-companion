@@ -13,7 +13,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/adrianliechti/wingman-desktop/pkg/settings"
+	"github.com/adrianliechti/wingman-companion/pkg/settings"
 )
 
 type Model struct {

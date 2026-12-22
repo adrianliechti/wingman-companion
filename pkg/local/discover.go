@@ -8,7 +8,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/adrianliechti/wingman-desktop/pkg/settings"
+	"github.com/adrianliechti/wingman-companion/pkg/settings"
 )
 
 // Found is a model folder discovered in the models directory.

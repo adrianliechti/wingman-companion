@@ -11,7 +11,7 @@ import (
 	"runtime"
 	"slices"
 
-	"github.com/adrianliechti/wingman-desktop/pkg/settings"
+	"github.com/adrianliechti/wingman-companion/pkg/settings"
 )
 
 // Keep removing files separate from pausing a transfer. In particular, a

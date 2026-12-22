@@ -1,4 +1,4 @@
-# Wingman Desktop
+# Wingman Companion
 
 A desktop app that serves local models and cloud providers behind one
 OpenAI, Anthropic and Gemini compatible API, like Ollama or LM Studio.
@@ -30,13 +30,19 @@ The window is a [go-shell](../go-shell) web view; the API is
 ## Install
 
 The package name is `wingman-companion`. Both installers add an app named
-**Wingman**. The commands below apply once the first release is published.
+**Wingman**.
 
 On an Apple silicon Mac running macOS 14 or later, install the Homebrew cask.
 
 ```sh
 brew install --cask adrianliechti/tap/wingman-companion
 ```
+
+Wingman is self-signed. The cask verifies the installed app's bundle ID
+and signing certificate before clearing the download quarantine flag on
+`Wingman.app` only. This skips [Gatekeeper's first-launch check](https://support.apple.com/en-us/102445)
+for that app. Only install from a tap you trust. Direct downloads may
+still trigger a macOS verification warning.
 
 On x64 Windows, add the Scoop bucket once, then install the app and open
 **Wingman** from the Start Menu.
@@ -272,7 +278,7 @@ The ZIPs, SHA-256 checksums, `Casks/wingman-companion.rb` and
 ad hoc signing and requires no GitHub token.
 
 To publish from a clean, tagged checkout (for example `v1.2.3`), set
-`GITHUB_TOKEN` with write access to `adrianliechti/wingman-desktop`,
+`GITHUB_TOKEN` with write access to `adrianliechti/wingman-companion`,
 `adrianliechti/homebrew-tap` and `adrianliechti/scoop-bucket`. Run
 `task release` to upload the archives and checksums to GitHub Releases
 and update both package repositories.

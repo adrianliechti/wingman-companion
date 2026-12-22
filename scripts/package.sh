@@ -6,7 +6,7 @@ archive=${1:?usage: package.sh <archive> [--publish <tag>]}
 file=${archive##*/}
 dist=$(dirname "$archive")
 name=wingman-companion
-homepage=https://github.com/adrianliechti/wingman-desktop
+homepage=https://github.com/adrianliechti/wingman-companion
 bundle=com.adrianliechti.wingman
 version=${file#"$name"_}
 version=${version%%_*}
@@ -41,13 +41,16 @@ case "$file" in
     manifest=Casks/$name.rb
     mkdir -p "$dist/Casks"
     /usr/bin/ditto -x -k "$archive" "$work"
-    requirement="identifier \"$bundle\""
-    if [[ ${2:-} == --publish ]]; then
-      pin=$(cat "$(dirname "$0")/macos-release-identity")
-      [[ "$pin" =~ ^[0-9a-fA-F]{40}$ ]] || exit 1
-      requirement+=" and certificate leaf = H\"$pin\""
+    pin=$(cat "$(dirname "$0")/macos-release-identity")
+    [[ "$pin" =~ ^[0-9a-fA-F]{40}$ ]] || exit 1
+    identifier="identifier \"$bundle\""
+    requirement="$identifier and certificate leaf = H\"$pin\""
+    # Local snapshots are ad hoc signed. The cask always requires the release key.
+    if [[ $version == *-SNAPSHOT-* ]]; then
+      /usr/bin/codesign --verify --strict -R="$identifier" "$work/Wingman.app"
+    else
+      /usr/bin/codesign --verify --strict -R="$requirement" "$work/Wingman.app"
     fi
-    /usr/bin/codesign --verify --strict -R="$requirement" "$work/Wingman.app"
     contents="$work/Wingman.app/Contents"
     lipo -verify_arch arm64 "$contents/MacOS/Wingman"
     if [[ $(plutil -extract CFBundleVersion raw "$contents/Info.plist") != "${version%%[-+]*}" ]]; then
@@ -73,6 +76,13 @@ cask "$name" do
   depends_on macos: :sonoma
 
   app "Wingman.app"
+
+  # Only remove quarantine from the installed app after verifying the pinned signer.
+  postflight_steps do
+    run "/usr/bin/codesign",
+        args: ["--verify", "--strict", '-R=$requirement', "{{appdir}}/Wingman.app"]
+    run "/usr/bin/xattr", args: ["-dr", "com.apple.quarantine", "{{appdir}}/Wingman.app"]
+  end
 
   uninstall quit: "$bundle"
 

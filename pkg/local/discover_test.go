@@ -6,7 +6,7 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/adrianliechti/wingman-desktop/pkg/settings"
+	"github.com/adrianliechti/wingman-companion/pkg/settings"
 )
 
 func TestDisconnectedLinkRetainsSettingsWithoutServing(t *testing.T) {

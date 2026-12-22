@@ -8,7 +8,7 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/adrianliechti/wingman-desktop/pkg/settings"
+	"github.com/adrianliechti/wingman-companion/pkg/settings"
 )
 
 func latestIDs(t settings.ProviderType, ids ...string) []string {
