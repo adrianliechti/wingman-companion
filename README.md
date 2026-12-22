@@ -27,6 +27,27 @@ OpenAI, Anthropic and Gemini compatible API, like Ollama or LM Studio.
 The window is a [go-shell](../go-shell) web view; the API is
 [Wingman](../wingman)'s server, configured from the app's settings.
 
+## Install
+
+The package name is `wingman-companion`. Both installers add an app named
+**Wingman**. The commands below apply once the first release is published.
+
+On an Apple silicon Mac running macOS 14 or later, install the Homebrew cask.
+
+```sh
+brew install --cask adrianliechti/tap/wingman-companion
+```
+
+On x64 Windows, add the Scoop bucket once, then install the app and open
+**Wingman** from the Start Menu.
+
+```powershell
+scoop bucket add adrianliechti https://github.com/adrianliechti/scoop-bucket
+scoop install adrianliechti/wingman-companion
+```
+
+### Build from source
+
 ```sh
 task run      # build the UI and Wingman.app, then start it (logs in this terminal)
 task install  # install to /Applications (Windows: Start Menu) and start it
@@ -234,3 +255,30 @@ through `replace` directives in `go.mod`. Chat windows use go-shell's
 task run:server   # gateway + unauthenticated UI API on 127.0.0.1:4243
 task run:client   # Vite on http://localhost:5173, proxying /api
 ```
+
+### Desktop releases
+
+Run [GoReleaser](https://goreleaser.com/) v2 on an Apple silicon Mac with
+the sibling checkouts above, Go, Node.js, Task and the Xcode command line
+tools. The build embeds the UI, packages `Wingman.app` for macOS arm64
+and cross-compiles `Wingman.exe` for Windows x64.
+
+```sh
+task release:snapshot  # build, verify and render both manifests locally
+```
+
+The ZIPs, SHA-256 checksums, `Casks/wingman-companion.rb` and
+`wingman-companion.json` go into `app/build/release/`. A snapshot uses
+ad hoc signing and requires no GitHub token.
+
+To publish from a clean, tagged checkout (for example `v1.2.3`), set
+`GITHUB_TOKEN` with write access to `adrianliechti/wingman-desktop`,
+`adrianliechti/homebrew-tap` and `adrianliechti/scoop-bucket`. Run
+`task release` to upload the archives and checksums to GitHub Releases
+and update both package repositories.
+
+Release builds use the same self-signed identity as Wingman Agent.
+`scripts/macos-release-identity` contains its public fingerprint. The
+corresponding private key must be in the release Mac's Keychain. The
+publisher verifies the signature and bundle ID inside the ZIP before
+updating the cask. The app is not notarized by Apple.

@@ -1,0 +1,52 @@
+version: 2
+
+project_name: wingman-companion
+# Vite owns dist/ and Go embeds everything in it, including hidden files.
+dist: app/build/release
+
+before:
+  hooks:
+    - npm ci
+    - npm run build
+    - ./scripts/build-release.sh {{ .Major }}.{{ .Minor }}.{{ .Patch }} {{ if .IsSnapshot }}snapshot{{ else }}release{{ end }}
+
+# appbundle builds both native artifacts in the hook above.
+builds:
+  - id: app
+    skip: true
+
+archives:
+  - id: macos
+    meta: true
+    formats: [zip]
+    name_template: "{{ .ProjectName }}_{{ .Version }}_macOS_arm64"
+    files:
+      - src: app/build/package/Wingman.app/**/*
+        # Restore the common prefix stripped from the glob.
+        dst: Wingman.app/Contents
+  - id: windows
+    meta: true
+    formats: [zip]
+    name_template: "{{ .ProjectName }}_{{ .Version }}_Windows_x86_64"
+    files:
+      - src: app/build/package/Wingman.exe
+        dst: Wingman.exe
+
+checksum:
+  name_template: "{{ .ProjectName }}_checksums.txt"
+
+changelog:
+  disable: true
+
+release:
+  github:
+    owner: adrianliechti
+    name: wingman-desktop
+
+# Each archive gets a GUI installer manifest, with no command-line shim.
+publishers:
+  - name: installers
+    ids: [macos, windows]
+    env:
+      - GITHUB_TOKEN={{ .Env.GITHUB_TOKEN }}
+    cmd: ./scripts/package.sh "{{ .ArtifactPath }}" --publish "{{ .Tag }}"

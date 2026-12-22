@@ -57,6 +57,21 @@ tasks:
       - go test -race ./...
       - npx tsc -b
 
+  release:snapshot:
+    desc: Build and verify both desktop packages on macOS without publishing
+    cmds:
+      - goreleaser release --snapshot --clean
+      - |
+        for archive in app/build/release/*_macOS_arm64.zip app/build/release/*_Windows_x86_64.zip; do
+          ./scripts/package.sh "$archive"
+        done
+
+  release:
+    aliases: [release:app]
+    desc: Publish the tagged release, Homebrew cask and Scoop package from macOS
+    cmds:
+      - goreleaser release --clean
+
   install:
     desc: Build and install the desktop app (macOS /Applications, Windows Start Menu), then start it
     deps: [build:app]
