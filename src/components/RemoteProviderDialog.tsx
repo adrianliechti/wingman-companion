@@ -113,7 +113,7 @@ export function RemoteProviderDialog({
           ) : null}
         </div>
         <Advanced>
-          <Field label="Name" hint="Shown in Settings and Activity, to tell several accounts apart.">
+          <Field label="Name" hint="Use a name to tell accounts apart in Models and the request log.">
             <input className="input" value={name} disabled={saving} placeholder={providerNames[type]} onChange={(e) => setName(e.target.value)} />
           </Field>
         </Advanced>

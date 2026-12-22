@@ -20,7 +20,7 @@ export function useViewCommand(show: (view: View) => void) {
     const onCommand = (event: Event) => {
       const command = (event as CustomEvent<string>).detail;
       const view = command === 'settings' ? 'general' : command;
-      if (view === 'general' || view === 'models' || view === 'activity') show(view);
+      if (view === 'general' || view === 'models') show(view);
     };
     window.addEventListener('shell:command', onCommand);
     return () => window.removeEventListener('shell:command', onCommand);

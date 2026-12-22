@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -13,6 +14,62 @@ import (
 	"github.com/adrianliechti/wingman-desktop/pkg/catalog"
 	"github.com/adrianliechti/wingman-desktop/pkg/settings"
 )
+
+func TestRepointedModelLinkReplacesEngine(t *testing.T) {
+	dir := t.TempDir()
+	link := filepath.Join(dir, "linked")
+	// Keep all file metadata identical so only the link target changes.
+	point := func() {
+		t.Helper()
+		target := t.TempDir()
+		config := filepath.Join(target, "config.json")
+		if err := os.WriteFile(config, []byte("{}"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		stamp := time.Unix(1700000000, 0)
+		if err := os.Chtimes(config, stamp, stamp); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(target, link); err != nil {
+			t.Skipf("symlinks unavailable: %v", err)
+		}
+	}
+	point()
+	path := filepath.Join(t.TempDir(), "desktop.json")
+	store, err := settings.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := settings.Default()
+	s.Server.Address = "127.0.0.1:0"
+	s.Providers = []settings.Provider{{
+		ID: "custom", Type: settings.TypeLocal, Local: &settings.Local{Model: "renamed", Path: link},
+	}}
+	if _, err := store.Save(s); err != nil {
+		t.Fatal(err)
+	}
+	a, err := Start(Options{SettingsPath: path, ModelsDir: dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.Close()
+	first, ok := a.Locals.Model("renamed")
+	if !ok {
+		t.Fatal("missing configured model")
+	}
+	a.rescan()
+	if same, _ := a.Locals.Model("renamed"); same != first {
+		t.Fatal("unchanged link replaced the engine")
+	}
+	if err := os.Remove(link); err != nil {
+		t.Fatal(err)
+	}
+	point()
+	a.rescan()
+	if next, ok := a.Locals.Model("renamed"); !ok || next == first {
+		t.Fatal("changing the link target should replace the engine and keep the model ID")
+	}
+}
 
 // An upgraded installation can have just the four previously selected chat
 // models. Serve those immediately, then publish the complete catalog in place.

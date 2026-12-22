@@ -169,7 +169,7 @@ function Messages({
             ? 'Describe what you want to see. Each prompt creates a new image.'
             : model.vision
               ? 'Attach or paste images to ask a question.'
-              : "Messages go through Wingman's API and show up in Activity."}
+              : "Messages go through Wingman's API. You can review requests in General."}
         </span>
       </div>
     );
@@ -308,7 +308,7 @@ function NoModels({ loading }: { loading: boolean }) {
     <div className="flex flex-1 flex-col items-center justify-center gap-3 px-6 pb-10 text-center">
       <span className="text-sm font-medium">No models to chat with</span>
       <span className="max-w-sm text-xs text-fg-dim">
-        Open Models to download a model, add a folder or connect a cloud provider.
+        Open Models to download a local model or connect a cloud provider.
       </span>
       <IconButton className="btn-primary" label="Open Models" onClick={() => showSettings('models')}>
         <Boxes />

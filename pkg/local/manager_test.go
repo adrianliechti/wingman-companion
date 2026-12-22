@@ -611,3 +611,41 @@ func TestMemoryReservedUntilEngineCloses(t *testing.T) {
 		return m.makeRoomLocked(10 << 30)
 	})
 }
+
+func TestReserveRemoval(t *testing.T) {
+	opener := &fakeOpener{}
+	m := NewManager(opener.open)
+	defer m.Close(t.Context())
+	m.Sync(100, []Config{
+		{Model: "custom", Path: "/model", Options: engine.Options{DFlash2: "/assistant"}, MemoryBytes: 10},
+		{Model: "other", Path: "/other", MemoryBytes: 10},
+	})
+	lm, _ := m.Model("custom")
+	if err := lm.acquire(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{"/model", "/assistant"} {
+		if _, err := m.ReserveRemoval(t.Context(), path); err == nil {
+			lm.release()
+			t.Fatalf("reserved %q while serving a request", path)
+		}
+	}
+	lm.release()
+	done, err := m.ReserveRemoval(t.Context(), "/assistant/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !opener.opened[0].closed.Load() || state(m, "custom") != StateUnloaded {
+		t.Fatal("idle model not released before moving its assistant")
+	}
+	if _, err := complete(t, m, "custom"); !errors.Is(err, ErrRemoved) {
+		t.Fatalf("started a request during removal: %v", err)
+	}
+	if _, err := complete(t, m, "other"); err != nil {
+		t.Fatalf("unrelated model: %v", err)
+	}
+	done()
+	if _, err := complete(t, m, "custom"); err != nil {
+		t.Fatalf("failed removal left the model unavailable: %v", err)
+	}
+}

@@ -6,7 +6,9 @@ import (
 	"encoding/hex"
 	"fmt"
 	"io"
+	"io/fs"
 	"path"
+	"path/filepath"
 	"strings"
 )
 
@@ -29,6 +31,53 @@ type file struct {
 
 func (s snapshot) id() string      { return path.Base(s.repo) }
 func (s snapshot) staging() string { return "." + s.id() + "-" + s.revision + ".partial" }
+
+// Existing installs predate the download manager. Match the published tree
+// by path and size without reading gigabytes of weights. Never follow links
+// or offer to trash a directory containing unrelated files.
+func (s snapshot) matches(dir string) bool {
+	remaining := make(map[string]int64, len(s.files))
+	for _, f := range s.files {
+		remaining[f.name] = f.size
+		for parent := path.Dir(f.name); parent != "."; parent = path.Dir(parent) {
+			remaining[parent] = -1
+		}
+	}
+
+	err := filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if p == dir && d.IsDir() {
+			return nil
+		}
+		rel, err := filepath.Rel(dir, p)
+		if err != nil {
+			return err
+		}
+		name := filepath.ToSlash(rel)
+		size, ok := remaining[name]
+		if !ok {
+			if d.Name() == ".DS_Store" && d.Type().IsRegular() {
+				return nil
+			}
+			return fs.ErrInvalid
+		}
+		if size < 0 {
+			if !d.IsDir() {
+				return fs.ErrInvalid
+			}
+		} else {
+			info, err := d.Info()
+			if err != nil || !info.Mode().IsRegular() || info.Size() != size {
+				return fs.ErrInvalid
+			}
+		}
+		delete(remaining, name)
+		return nil
+	})
+	return err == nil && len(remaining) == 0
+}
 
 func catalog() []snapshot {
 	entries, err := manifests.ReadDir("manifests")

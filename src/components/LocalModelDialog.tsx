@@ -1,10 +1,10 @@
-import { useEffect, useState, type ReactNode } from 'react';
-import { Check, FolderOpen, Plus, RotateCcw, Trash2 } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { Check, RotateCcw, Trash2 } from 'lucide-react';
 import { api, type Info, type Inspection, type LocalOptions, type Provider } from '../api';
 import { architectureName, autoContext, estimateMemory, formatBytes, formatContext } from '../format';
 import { Advanced, Dialog, ErrorText, Field, IconButton, Segmented, Select, Spinner, SwitchField, type Option } from './ui';
 
-export const idleChoices: Option<number>[] = [
+const idleChoices: Option<number>[] = [
   { value: 60, label: '1 minute' },
   { value: 300, label: '5 minutes' },
   { value: 900, label: '15 minutes' },
@@ -62,82 +62,37 @@ function MemoryUse({ bytes, info }: { bytes: number; info?: Info }) {
   );
 }
 
-/**
- * Downloads a model, adds a folder or edits a model. Name, context and idle
- * unloading come first; the engine's tuning options sit under Advanced.
- */
+/** Edit a discovered model or an existing local configuration. */
 export function LocalModelDialog({
   info,
-  downloads,
+  initial,
   provider,
-  defaults,
   onSave,
   onReset,
   onClose,
 }: {
   info?: Info;
-  downloads: ReactNode;
+  initial: LocalOptions;
   provider?: Provider;
-  defaults?: LocalOptions;
   onSave: (p: Provider) => Promise<void>;
-  /** Removes the entry: back to defaults inside the models folder, gone outside it. */
+  /** A discovered folder returns to defaults. A legacy external entry can be forgotten. */
   onReset?: { remove: boolean; run: () => Promise<void> };
   onClose: () => void;
 }) {
-  const initial = provider?.local ?? defaults;
-  const adding = !initial;
-  const [source, setSource] = useState('download');
-  const showDownloads = adding && source === 'download';
-
-  const [path, setPath] = useState(initial?.path ?? '');
-  const [options, setOptions] = useState<LocalOptions>(
-    initial ?? { model: '', path: '', bits: 4, kv_bits: 32, context: 0, idle_timeout: 300, backend: info?.backend },
-  );
+  const [options, setOptions] = useState(initial);
   const [inspection, setInspection] = useState<Inspection>();
-  const [inspecting, setInspecting] = useState(false);
   const [error, setError] = useState<string>();
   const [saving, setSaving] = useState(false);
 
   const set = (patch: Partial<LocalOptions>) => setOptions((o) => ({ ...o, ...patch }));
 
-  const inspect = async (dir: string) => {
-    if (!dir.trim()) return;
-    setInspecting(true);
-    setError(undefined);
-    try {
-      const result = await api.inspect(dir);
-      setInspection(result);
-      setPath(result.path);
-      if (adding) {
-        setOptions({
-          path: result.path,
-          architecture: result.architecture,
-          model: result.suggested_model,
-          backend: info?.backend,
-          bits: result.bits[0] ?? 4,
-          idle_timeout: result.image_generation ? 0 : 300,
-        });
-      }
-    } catch (e) {
-      setInspection(undefined);
-      setError((e as Error).message);
-    } finally {
-      setInspecting(false);
-    }
-  };
-
   useEffect(() => {
-    if (initial?.path) inspect(initial.path);
-  }, []); // eslint-disable-line react-hooks/exhaustive-deps
-
-  const choose = async () => {
-    try {
-      const { path } = await api.pickFolder();
-      if (path) inspect(path);
-    } catch (e) {
-      setError((e as Error).message);
-    }
-  };
+    let current = true;
+    api.inspect(initial.path)
+      .then((result) => { if (current) setInspection(result); })
+      .catch((e) => { if (current) setError(e.message); });
+    return () => { current = false; };
+  }, [initial.path]);
 
   const run = async (action: () => Promise<void>) => {
     setSaving(true);
@@ -155,12 +110,12 @@ export function LocalModelDialog({
       onSave({
         ...(provider ?? { id: '', type: 'local' }),
         type: 'local',
-        local: { ...options, path, architecture: inspection?.architecture ?? options.architecture },
+        local: { ...options, architecture: arch },
       }),
     );
 
   const arch = inspection?.architecture ?? options.architecture;
-  const canSave = !!inspection?.supported && path === inspection.path && options.model.trim() !== '' && !inspecting && !saving;
+  const canSave = !!inspection?.supported && options.model.trim() !== '' && !saving;
 
   const budget = info?.memory.budget;
   const language = inspection?.supported && !inspection.image_generation ? inspection : undefined;
@@ -200,41 +155,37 @@ export function LocalModelDialog({
       />
     </Field>
   );
-  const folder = !adding && (
+  const folder = (
     <Field label="Folder" group>
-      <span className="selectable truncate text-xs text-fg-muted" title={path}>{path}</span>
+      <span className="selectable truncate text-xs text-fg-muted" title={options.path}>{options.path}</span>
     </Field>
   );
 
-  const content = showDownloads
-    ? downloads
-    : (
+  return (
+    <Dialog
+      title={options.model || 'Local model'}
+      onClose={onClose}
+      width="max-w-lg"
+      footer={
+        <>
+          {onReset && (
+            <IconButton
+              className={onReset.remove ? 'btn-danger mr-auto' : 'btn-ghost mr-auto'}
+              label={onReset.remove ? 'Remove' : 'Reset to defaults'}
+              disabled={saving}
+              onClick={() => run(onReset.run)}
+            >
+              {onReset.remove ? <Trash2 /> : <RotateCcw />}
+            </IconButton>
+          )}
+          <IconButton className="btn-primary" label="Save" disabled={!canSave} onClick={submit}>
+            {saving ? <Spinner /> : <Check />}
+          </IconButton>
+        </>
+      }
+    >
       <div className="flex flex-col gap-4">
-        {adding && (
-          <Field label="Folder" hint="Choose a folder containing a downloaded model." group>
-            <div className="flex gap-1.5">
-              <input
-                className="input"
-                aria-label="Model folder"
-                value={path}
-                placeholder="/path/to/model"
-                onChange={(e) => setPath(e.target.value)}
-                onBlur={() => path !== inspection?.path && inspect(path)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter') inspect(path);
-                }}
-                spellCheck={false}
-              />
-              {info?.picker && (
-                <IconButton className="btn-secondary" label="Choose folder" onClick={choose}>
-                  <FolderOpen />
-                </IconButton>
-              )}
-            </div>
-          </Field>
-        )}
-
-        {inspecting && (
+        {!inspection && !error && !saving && (
           <div className="flex items-center gap-2 text-xs text-fg-dim">
             <Spinner /> Reading the model…
           </div>
@@ -345,45 +296,6 @@ export function LocalModelDialog({
           </>
         )}
       </div>
-    );
-
-  return (
-    <Dialog
-      title={adding ? 'Add local model' : options.model || 'Local model'}
-      onClose={onClose}
-      width="max-w-lg"
-      headerAction={adding && (
-        <div className="w-48">
-          <Segmented
-            label="Model source"
-            value={source}
-            options={[
-              { value: 'download', label: 'Download' },
-              { value: 'folder', label: 'From folder' },
-            ]}
-            onChange={setSource}
-          />
-        </div>
-      )}
-      footer={!showDownloads && (
-        <>
-          {onReset && (
-            <IconButton
-              className={onReset.remove ? 'btn-danger mr-auto' : 'btn-ghost mr-auto'}
-              label={onReset.remove ? 'Remove' : 'Reset to defaults'}
-              disabled={saving}
-              onClick={() => run(onReset.run)}
-            >
-              {onReset.remove ? <Trash2 /> : <RotateCcw />}
-            </IconButton>
-          )}
-          <IconButton className="btn-primary" label={adding ? 'Add' : 'Save'} disabled={!canSave} onClick={submit}>
-            {saving ? <Spinner /> : adding ? <Plus /> : <Check />}
-          </IconButton>
-        </>
-      )}
-    >
-      {content}
     </Dialog>
   );
 }

@@ -179,3 +179,91 @@ func TestFailedVerificationAndRetry(t *testing.T) {
 	}
 	waitFor(t, m, "installed", 8)
 }
+
+func TestRemovalRequiresIntactSnapshot(t *testing.T) {
+	s := smallSnapshot(t)
+	m := New(t.TempDir(), nil)
+	defer m.Close()
+	m.snapshots = []snapshot{s}
+	dir := filepath.Join(m.dir, s.id())
+	trash := filepath.Join(m.dir, ".trash")
+	var calls int
+	move := func(path string) error {
+		calls++
+		if path != dir {
+			t.Fatalf("unexpected path %q", path)
+		}
+		return os.Rename(dir, trash)
+	}
+	for _, id := range []string{"", "../" + s.id(), "unknown", s.id()} {
+		if err := m.Remove(id, move); err == nil {
+			t.Fatalf("removed missing or invalid model %q", id)
+		}
+	}
+	if err := os.MkdirAll(filepath.Join(dir, "vae"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	write := func(name, contents string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(contents), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	protected := func() {
+		t.Helper()
+		if state := m.List()[0].State; state != "external" {
+			t.Fatalf("unsafe folder marked %s", state)
+		}
+		before := calls
+		if err := m.Remove(s.id(), move); err == nil || calls != before {
+			t.Fatal("attempted to remove an unsafe folder")
+		}
+	}
+	write("model_index.json", "{}")
+	protected() // missing shard
+	write("vae/weights", "short")
+	protected()
+	write("vae/weights", "abcdef")
+	write(".DS_Store", "Finder metadata")
+	waitFor(t, m, "installed", 8)
+	// A file added while the confirmation was open must be protected.
+	write("vae/notes.txt", "mine")
+	protected()
+	if err := os.Remove(filepath.Join(dir, "vae", "notes.txt")); err != nil {
+		t.Fatal(err)
+	}
+	m.active = "another model"
+	if err := m.Remove(s.id(), move); err == nil || calls != 0 {
+		t.Fatal("removed during a transfer")
+	}
+	m.active = ""
+	if err := m.Pause(s.id()); err == nil {
+		t.Fatal("late pause succeeded")
+	}
+	waitFor(t, m, "installed", 8)
+	if err := m.Remove(s.id(), move); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, m, "available", 0)
+	if err := m.Remove(s.id(), move); err == nil || calls != 1 {
+		t.Fatal("repeated removal")
+	}
+	if err := os.Symlink(trash, dir); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	protected()
+	if err := os.Remove(dir); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	write("model_index.json", "{}")
+	if err := os.Symlink(filepath.Join(trash, "vae"), filepath.Join(dir, "vae")); err != nil {
+		t.Fatal(err)
+	}
+	protected()
+	if data, err := os.ReadFile(filepath.Join(trash, "vae", "weights")); err != nil || string(data) != "abcdef" {
+		t.Fatal("modified linked files")
+	}
+}

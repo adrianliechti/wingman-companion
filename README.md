@@ -13,18 +13,16 @@ OpenAI, Anthropic and Gemini compatible API, like Ollama or LM Studio.
   Wingman uses the newest stable release available to the key for each
   supported family. It skips `latest` aliases, dated snapshots and previews.
   Accounts with limited access can use older families. Wingman refreshes
-  enabled accounts in the background at startup. It also refreshes when
-  you connect, re-enable or edit an account. To refresh manually, open the
-  provider in **Models** and click the circular arrow (**Save and refresh**).
-- **Activity** shows every request live: model, provider, endpoint, status,
-  time to first token, duration and tokens.
-- **Menu bar**: Wingman keeps serving with its window closed. Its menu bar
-  icon (notification area on Windows) opens a popover with the endpoint, usage
-  for today or the last 7 or 30 days, the models in memory (with their unload
-  countdown) and the latest requests; **Settings…** opens the window on
-  General. The app starts in the menu bar; its window has three views: General
-  (server access and local model memory), Models (local models and cloud
-  providers) and Activity.
+  connected accounts in the background at startup and when you edit them.
+  Open a provider in **Models** to refresh its catalog or remove the account.
+- **General** shows the local endpoint, usage charts, models in memory and
+  live requests. Each request includes the model, provider, endpoint, status,
+  time to first token, duration and token counts. Use the sliders icon to
+  adjust the API port and memory budget.
+- **Menu bar** keeps Wingman available with its window closed. Click the icon
+  (in the notification area on Windows) to see the endpoint, recent usage,
+  loaded models and latest requests. **Settings…** opens **General**.
+  Switch to **Models** to manage local models and cloud providers.
 
 The window is a [go-shell](../go-shell) web view; the API is
 [Wingman](../wingman)'s server, configured from the app's settings.
@@ -35,7 +33,7 @@ task install  # install to /Applications (Windows: Start Menu) and start it
 task test     # Go tests (race detector) and UI type check
 ```
 
-Clients use `http://127.0.0.1:4242/v1` (configurable under General):
+Clients on this computer can use `http://127.0.0.1:4242/v1` without an API key.
 
 ```sh
 curl http://127.0.0.1:4242/v1/chat/completions \
@@ -48,8 +46,7 @@ curl http://127.0.0.1:4242/v1/chat/completions \
 For a voice conversation, connect to
 `ws://127.0.0.1:4242/v1/realtime?model=gpt-realtime-2.1`. Gemini Live models
 such as `gemini-4-live` use the same OpenAI-compatible endpoint. Use a model
-from the connected account and supply the gateway's bearer token on the
-upgrade request if configured. The gateway sends `session.created` and
+from the connected account. The gateway sends `session.created` and
 `conversation.created`, then connects upstream on the first turn.
 
 For streaming transcription, connect to `/v1/realtime?intent=transcription`
@@ -60,7 +57,7 @@ and select a transcription model before sending audio.
 ```
 
 Voice models are available to API clients. The Chat window lists chat and
-image models. Activity records each WebSocket session as one request with
+image models. **General** shows each WebSocket session as one request with
 token counts when the provider reports them.
 
 ## Images in Chat
@@ -74,7 +71,7 @@ cloud model and sending a message shares that history with the provider.
 Under **Generate images**, choose an image model, describe the image and
 select the aspect ratio. Each prompt runs independently. Save the result
 from the message or switch back to a chat model to resume your conversation.
-Both kinds of requests appear in Activity.
+Both kinds of requests appear in **General**.
 
 For local generation, put a complete Qwen-Image-2.1 or Turbo Diffusers
 snapshot in the models folder. Keep `model_index.json` and its component
@@ -95,23 +92,31 @@ curl http://127.0.0.1:4242/v1/images/generations \
 
 ## Models folder
 
-In **Models**, click **+** next to **Local models**. Choose **Download**
-for the built-in Hugging Face catalog or **From folder** for a model you
-already have. Hover over an action icon to see its name.
+In **Models**, click **+** next to **Local models** to open the built-in
+Hugging Face catalog. Hover over an action icon to see its name.
 
-The size in **Download** is the source download, before any local packing.
+The size in **Download models** is the source download, before any local packing.
 You can close Settings while a download runs. Pause and resume from the
 same dialog, including after quitting the app. One download runs at a time.
 
 Wingman verifies the files against the engine's pinned SHA-256 checksums
 in a hidden partial folder. It moves the completed snapshot into place and
-rescans immediately. Existing model folders are left alone. For Muse, install
+rescans immediately. Downloads never overwrite existing folders. For Muse, install
 the matching base model before downloading its optional DFlash-2 assistant.
 
-Hugging Face model folders in the models folder are served automatically, with
-an ID derived from the folder name (`Qwen4-35B-A3B` → `qwen4-35b-a3b`). Folders
-are rescanned every 10 seconds, so a model shows up once it has been copied.
-Muse DFlash-2 assistants (`<model>-assistant`) are skipped.
+To uninstall a model, click its trash icon in **Download models** and confirm
+**Move to Trash**. Wingman unloads idle models, removes the selected folder
+and clears its custom settings. Active requests block removal. Muse assistants
+can be removed separately. The shared weight cache stays in place.
+
+The trash icon appears only for catalog folders whose files match the expected
+paths and sizes. A folder icon marks a link, missing or extra files, or a size
+mismatch. Manage those folders directly on disk.
+
+Wingman scans the models directory every 10 seconds and follows symlinks
+to Hugging Face model folders. The folder or link name supplies the default
+model ID (`Qwen4-35B-A3B` → `qwen4-35b-a3b`). Muse DFlash-2 assistants
+(`<model>-assistant`) are skipped.
 
 | Variable | Models folder |
 | --- | --- |
@@ -119,11 +124,23 @@ Muse DFlash-2 assistants (`<model>-assistant`) are skipped.
 | `WINGMAN_HOME` | `$WINGMAN_HOME/models` |
 | neither | `~/.wingman/models` |
 
+To use a model stored elsewhere on macOS or Linux, link its folder into
+the models directory. For example, with the default directory you can run
+
+```sh
+mkdir -p "$HOME/.wingman/models"
+ln -s "/Volumes/Models/Qwen4-35B-A3B" "$HOME/.wingman/models/Qwen4-35B-A3B"
+```
+
+Removing the link stops serving that model after the next scan and leaves
+the original files alone. Restoring the same link brings back saved settings.
+
 `WINGMAN_HOME` (default `~/.wingman`) also holds the packed weight cache,
 `$WINGMAN_HOME/cache/weights`, and the app's settings, `$WINGMAN_HOME/desktop.json`.
 
-Under **Models**, select a discovered model to customize it or use its switch
-to disable it. The number beside each local model estimates its memory use.
+Under **Models**, select a row to edit the model. The number beside it
+estimates memory use when loaded. You can reset discovered models to their
+defaults or remove an external folder from Wingman without deleting its files.
 
 Language models use 4-bit weights by default (the shipped weights for
 Muse, Mistral and Inkling), a full-precision KV cache and no speculative
@@ -133,10 +150,9 @@ estimated memory. Find weights, KV cache, device and speculative decoding under
 
 The engine reserves the whole KV cache when a model loads, and its own default
 of 4,096 tokens is too short for agents. **Automatic** context picks the
-longest context, up to the model's limit, whose weights and KV cache fit in
-**Maximum memory** (under General; 75% of physical memory by default), from the
-sizes `engine.Inspect` reports (only
-full-attention layers grow past Muse's sliding window). On a 32 GB Mac that is
+longest context reported by `engine.Inspect` whose weights and KV cache fit in
+**Maximum memory**. This defaults to 75% of physical memory. Only
+full-attention layers grow past Muse's sliding window. On a 32 GB Mac that is
 256K for Muse Glimmer and 64K for Qwen4 (128K with an 8-bit KV cache). Any
 length up to the model's limit can be chosen by hand.
 
@@ -144,9 +160,10 @@ length up to the model's limit can be chosen by hand.
 
 - A language model loads on its first request. Concurrent requests wait for the same load.
 - After its idle timeout (default 5 minutes) without requests it is unloaded and
-  the memory is returned to the OS. Activity lists the models in memory with
+  the memory is returned to the OS. **General** lists the models in memory with
   their countdown and can unload one early.
-- Language and image models share the **Maximum memory** budget in **General**.
+- Language and image models share the **Maximum memory** budget in
+  **General** → **Local settings**.
   Wingman keeps as many models loaded as their estimates allow. It unloads
   the least recently used idle models to make room, waiting for busy models
   when necessary. A model with an unknown estimate or an estimate above the
@@ -164,19 +181,21 @@ length up to the model's limit can be chosen by hand.
 
 Every finished request is counted per day and model (requests, failures,
 input, output and cached tokens) in `$WINGMAN_HOME/usage.json`, which keeps a
-year and is written at most every 5 seconds and on quit. Activity charts it as
-a calendar and as daily tokens per model; clearing Activity leaves it alone.
+year and is written at most every 5 seconds and on quit. **General** shows a
+calendar and daily tokens per model. Clearing requests leaves this history intact.
 
 ## Security
 
-The API binds to loopback by default. Web pages on other origins are rejected,
-and so are DNS-rebound host names, so a website cannot use your API keys through
-the local endpoint. Setting an **access token** requires it from every client
-and then allows any origin, for example to serve the local network. Clients send
-it as their API key: `Authorization: Bearer …`, Anthropic's `x-api-key`, or
-Gemini's `x-goog-api-key` or `key` parameter.
+The desktop app and `wingmand` bind the gateway only to `127.0.0.1`. Change
+the port in **General** → **Local settings**. Older `server.address` entries
+keep their port. Wingman ignores the old `server.token` and omits it the next
+time you save settings.
 
-Settings, including API keys, are stored in `$WINGMAN_HOME/desktop.json`
+Other programs on this computer can use the configured providers without a
+gateway key. The gateway rejects non-local Host and Origin headers on both
+HTTP requests and WebSocket upgrades.
+
+Settings, including cloud provider API keys, are stored in `$WINGMAN_HOME/desktop.json`
 (`~/.wingman/desktop.json`, mode 0600). The UI receives a hint for each
 saved provider key. Wingman reads the keys through environment variables
 while parsing its temporary gateway configuration.
@@ -186,6 +205,9 @@ provider `models` lists and omits them when saving settings. Background
 refreshes leave `desktop.json` unchanged. The last successful catalog for
 each key is cached separately in `$WINGMAN_HOME/cache/desktop-models.json`
 so the gateway can start immediately and keep its list during outages.
+
+Wingman respects existing `"disabled": true` entries for both local models
+and cloud accounts. To restore one, remove that field and restart Wingman.
 
 ## Layout
 

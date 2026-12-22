@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -39,13 +40,26 @@ type Settings struct {
 	Providers []Provider `json:"providers"`
 }
 
-// Server configures the OpenAI, Anthropic and Gemini compatible endpoint
-// that other applications call.
+// Server retains the address format of existing settings files. Only the
+// port is configurable. Never resolve or bind a host from the file.
 type Server struct {
 	Address string `json:"address"`
+}
 
-	// Token, when set, is required from clients as a bearer token.
-	Token string `json:"token,omitempty"`
+func (s Server) LocalAddress() (string, error) {
+	addr := strings.TrimSpace(s.Address)
+	if addr == "" {
+		return DefaultAddress, nil
+	}
+	_, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		return "", fmt.Errorf("server address %q: expected host:port", addr)
+	}
+	n, err := strconv.ParseUint(port, 10, 16)
+	if err != nil {
+		return "", fmt.Errorf("invalid server port %q", port)
+	}
+	return net.JoinHostPort("127.0.0.1", strconv.Itoa(int(n))), nil
 }
 
 // Engine configures how local models share the machine.
@@ -130,11 +144,9 @@ var snapshotID = regexp.MustCompile(`(?i)(^|[-_.:])(latest|20\d{2}[-_.]?\d{2}[-_
 
 // Normalize fills defaults and assigns IDs to new providers.
 func (s *Settings) Normalize() {
-	s.Server.Address = strings.TrimSpace(s.Server.Address)
-	if s.Server.Address == "" {
-		s.Server.Address = DefaultAddress
+	if addr, err := s.Server.LocalAddress(); err == nil {
+		s.Server.Address = addr
 	}
-	s.Server.Token = strings.TrimSpace(s.Server.Token)
 
 	for i := range s.Providers {
 		p := &s.Providers[i]
@@ -181,11 +193,8 @@ func (s *Settings) Normalize() {
 }
 
 func (s Settings) Validate() error {
-	if _, port, err := net.SplitHostPort(s.Server.Address); err != nil || port == "" {
-		return fmt.Errorf("server address %q: expected host:port", s.Server.Address)
-	}
-	if strings.ContainsAny(s.Server.Token, " \t\r\n") {
-		return errors.New("server token must not contain whitespace")
+	if _, err := s.Server.LocalAddress(); err != nil {
+		return err
 	}
 	if m := s.Engine.MaxMemory; m != 0 && (m < 25 || m > 95) {
 		return fmt.Errorf("maximum memory %d%%: expected 25 to 95", m)

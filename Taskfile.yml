@@ -72,9 +72,16 @@ tasks:
     cmds:
       # Quit a running copy first: it saves usage and unloads models on the way out.
       - |
-        if pgrep -qf "{{.APP}}/Contents/MacOS/Wingman"; then
-          osascript -e 'quit app id "com.adrianliechti.wingman"' || pkill -f "{{.APP}}/Contents/MacOS/Wingman"
-          for i in $(seq 50); do pgrep -qf "{{.APP}}/Contents/MacOS/Wingman" || break; sleep 0.2; done
+        process="^{{.APP}}/Contents/MacOS/Wingman( |$)"
+        if pgrep -qf "$process"; then
+          # Wingman can exit before AppleScript receives a reply. Check the
+          # process itself before replacing the bundle.
+          osascript -e 'quit app id "com.adrianliechti.wingman"' || pkill -f "$process" || ! pgrep -qf "$process"
+          for i in $(seq 50); do pgrep -qf "$process" || break; sleep 0.2; done
+          if pgrep -qf "$process"; then
+            echo "Wingman is still running. Installation stopped." >&2
+            exit 1
+          fi
         fi
       - rm -rf "{{.APP}}"
       - cp -R app/build/bin/Wingman.app "{{.APP}}"

@@ -9,7 +9,6 @@ import (
 
 	"github.com/adrianliechti/wingman-desktop/pkg/settings"
 	"github.com/adrianliechti/wingman/config"
-	"github.com/adrianliechti/wingman/pkg/auth/static"
 )
 
 // parseConfig builds a Wingman configuration for the remote providers.
@@ -84,15 +83,6 @@ func parseConfig(s settings.Settings) (*config.Config, error) {
 	cfg, err := config.Parse(f.Name())
 	if err != nil {
 		return nil, cleanError(err, f.Name())
-	}
-
-	if token := s.Server.Token; token != "" {
-		a, err := static.New(token)
-		if err != nil {
-			cfg.Close()
-			return nil, err
-		}
-		cfg.Authorizers = append(cfg.Authorizers, a)
 	}
 
 	return cfg, nil

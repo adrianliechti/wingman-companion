@@ -122,6 +122,9 @@ func TestSettingsValidation(t *testing.T) {
 		"missing key":     `{"server":{"address":"127.0.0.1:0"},"providers":[{"type":"anthropic","models":["claude-opus-5-5"]}]}`,
 		"duplicate model": `{"server":{"address":"127.0.0.1:0"},"providers":[{"type":"openai","token":"a","models":["m"]},{"type":"openai","token":"b","models":["m"]}]}`,
 		"bad address":     `{"server":{"address":"nope"},"providers":[]}`,
+		"missing port":    `{"server":{"address":"127.0.0.1:"}}`,
+		"named port":      `{"server":{"address":"localhost:http"}}`,
+		"port too large":  `{"server":{"address":"0.0.0.0:65536"}}`,
 		"quoted key":      `{"server":{"address":"127.0.0.1:0"},"providers":[{"type":"openai","token":"a\"b","models":["m"]}]}`,
 	} {
 		if code, resp := call(t, s, "PUT", "/api/settings", body); code != http.StatusBadRequest {
@@ -130,14 +133,34 @@ func TestSettingsValidation(t *testing.T) {
 	}
 }
 
+func TestSettingsCannotEnableSharingOrRequireGatewayKey(t *testing.T) {
+	s, store := newTestServer(t)
+	code, body := call(t, s, "PUT", "/api/settings", `{"server":{"address":"0.0.0.0:0","token":"old-key"}}`)
+	if code != http.StatusOK || strings.Contains(body, "token") || strings.Contains(body, "old-key") {
+		t.Fatalf("save: %d %s", code, body)
+	}
+	if got := store.Get().Server.Address; got != "127.0.0.1:0" {
+		t.Fatalf("saved address = %q", got)
+	}
+	status := s.opts.Gateway.Status()
+	if !status.Listening || !strings.HasPrefix(status.Address, "127.0.0.1:") {
+		t.Fatalf("status = %+v", status)
+	}
+	resp, err := http.Get(status.URL + "/models")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("local request without a key: %s", resp.Status)
+	}
+}
+
 func TestUnknownModelControl(t *testing.T) {
 	s, _ := newTestServer(t)
 
 	if code, _ := call(t, s, "POST", "/api/local/models/nope/load", ""); code != http.StatusNotFound {
 		t.Fatalf("load unknown: %d", code)
-	}
-	if code, _ := call(t, s, "POST", "/api/local/pick", ""); code != http.StatusNotImplemented {
-		t.Fatalf("pick without picker: %d", code)
 	}
 }
 
@@ -162,6 +185,9 @@ func TestChatAndSettingsWindowRouting(t *testing.T) {
 		}
 		select {
 		case got := <-navigation:
+			if view == "activity" {
+				view = "general"
+			}
 			if view == "chat" || got != view {
 				t.Fatalf("opening %s navigated Settings to %s", view, got)
 			}
@@ -171,7 +197,7 @@ func TestChatAndSettingsWindowRouting(t *testing.T) {
 			}
 		}
 	}
-	if strings.Join(chats, ",") != "chat,chat" || strings.Join(settingsViews, ",") != "general,models,activity" {
+	if strings.Join(chats, ",") != "chat,chat" || strings.Join(settingsViews, ",") != "general,models,general" {
 		t.Fatalf("new chats %v, shared Settings %v", chats, settingsViews)
 	}
 }

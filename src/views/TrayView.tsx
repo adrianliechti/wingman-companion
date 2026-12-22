@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
-import { ChevronRight, Lock, MessageSquare, Power, Settings2, X } from 'lucide-react';
+import { ChevronRight, MessageSquare, Power, Settings2, X } from 'lucide-react';
 import { api, type ActivityRecord, type LocalStatus, type UsageRow, type View } from '../api';
 import { CopyText, IconButton, MemoryEstimate, Segmented, Spinner } from '../components/ui';
 import { formatCountdown, formatDuration, formatTokens } from '../format';
@@ -47,7 +47,6 @@ export function TrayView() {
         ) : (
           <span className="selectable px-1 text-xs text-danger">{status?.error || status?.address || '…'}</span>
         )}
-        {serving && status?.secured && <Lock className="size-3 shrink-0 text-fg-dim" aria-label="Needs the access token" />}
       </div>
 
       <Separator />
@@ -68,7 +67,7 @@ export function TrayView() {
       <Section
         title="Recent"
         action={
-          <IconButton className="btn-ghost size-6" label="Open Activity" onClick={() => open('activity')}>
+          <IconButton className="btn-ghost size-6" label="View requests in General" onClick={() => open('general')}>
             <ChevronRight />
           </IconButton>
         }
@@ -89,7 +88,7 @@ export function TrayView() {
           Settings…
         </MenuItem>
         <MenuItem icon={<Power />} onClick={() => api.quit().catch(() => {})}>
-          Quit Wingman
+          Quit
         </MenuItem>
       </div>
     </div>

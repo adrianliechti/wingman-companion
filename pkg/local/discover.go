@@ -15,8 +15,9 @@ import (
 type Found struct {
 	Inspection
 
-	Name  string `json:"name"` // folder name
-	Error string `json:"error,omitempty"`
+	Name       string `json:"name"` // folder name
+	Error      string `json:"error,omitempty"`
+	LinkTarget string `json:"-"` // detect a replacement without changing the configured path
 }
 
 // Scanner finds model folders in a directory. Inspections are cached until
@@ -36,10 +37,11 @@ type scanEntry struct {
 // signature changes whenever a file in the folder is added, removed or
 // written, so a folder that is still being copied is inspected again.
 type signature struct {
-	files     int
-	size      int64
-	mod       time.Time
-	assistant bool
+	linkTarget string
+	files      int
+	size       int64
+	mod        time.Time
+	assistant  bool
 }
 
 func NewScanner(dir string) *Scanner {
@@ -72,7 +74,8 @@ func (s *Scanner) Scan() []Found {
 		if !names[name] || strings.HasPrefix(name, ".") {
 			continue
 		}
-		if base, ok := strings.CutSuffix(name, "-assistant"); ok && names[base] {
+		// A Muse assistant can remain installed after its base is trashed.
+		if base, ok := strings.CutSuffix(name, "-assistant"); ok && (names[base] || strings.HasPrefix(base, "Muse-Glimmer-")) {
 			continue
 		}
 
@@ -82,6 +85,12 @@ func (s *Scanner) Scan() []Found {
 			continue
 		}
 		sig.assistant = names[name+"-assistant"]
+		if e.Type()&os.ModeSymlink != 0 {
+			sig.linkTarget, err = filepath.EvalSymlinks(dir)
+			if err != nil {
+				continue
+			}
+		}
 		seen[dir] = true
 
 		if c, ok := s.cache[dir]; ok && c.sig == sig {
@@ -89,7 +98,7 @@ func (s *Scanner) Scan() []Found {
 			continue
 		}
 
-		f := Found{Name: name}
+		f := Found{Name: name, LinkTarget: sig.linkTarget}
 		if i, err := Inspect(dir); err != nil {
 			f.Path = dir
 			f.SuggestedModel = SuggestModelID(name)
@@ -196,6 +205,32 @@ func DefaultLocal(f Found) settings.Local {
 
 // DefaultIdleTimeout unloads idle models after five minutes, like Ollama.
 const DefaultIdleTimeout = 300
+
+// Configured keeps overrides for missing folders or disconnected symlinks
+// in settings but out of the live model list. Older external entries are
+// independent of the scan and remain editable.
+func (s *Scanner) Configured(st settings.Settings, found []Found) (settings.Settings, []string) {
+	present := make(map[string]bool, len(found))
+	for _, f := range found {
+		present[filepath.Clean(f.Path)] = true
+	}
+	root := filepath.Clean(s.Dir)
+	external := []string{}
+	active := make([]settings.Provider, 0, len(st.Providers))
+	for _, p := range st.Providers {
+		if p.Type == settings.TypeLocal && p.Local != nil {
+			dir := filepath.Clean(p.Local.Path)
+			if filepath.Dir(dir) != root {
+				external = append(external, p.ID)
+			} else if !present[dir] {
+				continue
+			}
+		}
+		active = append(active, p)
+	}
+	st.Providers = active
+	return st, external
+}
 
 // WithDiscovered adds the supported models of the models directory that
 // the settings neither configure (by folder) nor shadow (by model ID).

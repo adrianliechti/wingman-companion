@@ -16,6 +16,7 @@ import (
 
 	desktop "github.com/adrianliechti/wingman-desktop"
 	"github.com/adrianliechti/wingman-desktop/pkg/app"
+	"github.com/adrianliechti/wingman-desktop/pkg/gateway"
 )
 
 func main() {
@@ -33,18 +34,21 @@ func main() {
 	defer stop()
 
 	if *uiFlag != "" {
-		host, _, err := net.SplitHostPort(*uiFlag)
-		if err != nil || (host != "127.0.0.1" && host != "localhost" && host != "::1") {
+		host, port, err := net.SplitHostPort(*uiFlag)
+		if host == "localhost" {
+			host = "127.0.0.1"
+		}
+		if err != nil || (host != "127.0.0.1" && host != "::1") {
 			log.Fatal("-ui must be a loopback address")
 		}
 
-		ln, err := net.Listen("tcp", *uiFlag)
+		ln, err := net.Listen("tcp", net.JoinHostPort(host, port))
 		if err != nil {
 			log.Fatal(err)
 		}
 
 		slog.Warn("serving the settings UI without authentication", "url", "http://"+ln.Addr().String())
-		go http.Serve(ln, a.UI)
+		go http.Serve(ln, gateway.LocalOnly(a.UI))
 	}
 
 	slog.Info("using settings", "path", a.Settings.Path())

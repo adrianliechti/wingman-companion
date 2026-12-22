@@ -3,10 +3,51 @@ package local
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/adrianliechti/wingman-desktop/pkg/settings"
 )
+
+func TestDisconnectedLinkRetainsSettingsWithoutServing(t *testing.T) {
+	s := NewScanner(t.TempDir())
+	target := t.TempDir()
+	link := filepath.Join(s.Dir, "Linked")
+	st := settings.Settings{Providers: []settings.Provider{
+		{ID: "link", Type: settings.TypeLocal, Local: &settings.Local{Path: link, Model: "renamed"}},
+		{ID: "external", Type: settings.TypeLocal, Local: &settings.Local{Path: filepath.Join(target, "other"), Model: "legacy"}},
+		{ID: "cloud", Type: settings.TypeOpenAI},
+	}}
+	if err := os.WriteFile(filepath.Join(target, "config.json"), []byte("{}"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, link); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	check := func(connected bool) {
+		t.Helper()
+		active, external := s.Configured(st, s.Scan())
+		p, ok := active.Provider("link")
+		if ok != connected || (ok && p.Local.Model != "renamed") {
+			t.Fatalf("connected %t, got %+v", connected, active.Providers)
+		}
+		if !slices.Equal(external, []string{"external"}) || len(st.Providers) != 3 {
+			t.Fatalf("unexpected external providers %v or modified settings", external)
+		}
+		if _, ok := active.Provider("cloud"); !ok {
+			t.Fatal("lost cloud provider")
+		}
+	}
+	check(true)
+	if err := os.Remove(link); err != nil {
+		t.Fatal(err)
+	}
+	check(false)
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatal(err)
+	}
+	check(true)
+}
 
 func found(name string, supported bool) Found {
 	return Found{
@@ -124,5 +165,19 @@ func TestScannerRechecksDiffusersComponents(t *testing.T) {
 	f.Architecture = "QwenImage21Pipeline"
 	if l := DefaultLocal(f); l.Bits != 0 || l.IdleTimeout != 0 || l.Context != 0 {
 		t.Fatalf("expected original weights and no text cache: %+v", l)
+	}
+}
+
+func TestAssistantWithoutBaseIsNotAServedModel(t *testing.T) {
+	dir := t.TempDir()
+	assistant := filepath.Join(dir, "Muse-Glimmer-1.5-30B-INT4-assistant")
+	if err := os.Mkdir(assistant, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(assistant, "config.json"), []byte("{}"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if got := NewScanner(dir).Scan(); len(got) != 0 {
+		t.Fatalf("standalone assistant: %+v", got)
 	}
 }

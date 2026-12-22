@@ -28,7 +28,7 @@ export interface Provider {
 }
 
 export interface Settings {
-  server: { address: string; token?: string };
+  server: { address: string };
   /** max_memory is the percent of physical memory local models may use; 0 means 75. */
   engine: { max_memory?: number };
   providers: Provider[];
@@ -47,7 +47,6 @@ export interface GatewayStatus {
   url: string;
   listening: boolean;
   error?: string;
-  secured: boolean;
   models: GatewayModel[] | null;
 }
 
@@ -109,7 +108,7 @@ export interface UsageRow {
 }
 
 /** The window's views. */
-export type View = 'activity' | 'models' | 'general';
+export type View = 'models' | 'general';
 
 export interface Inspection {
   path: string;
@@ -142,6 +141,8 @@ export interface Discovered extends Inspection {
 export interface DiscoveredList {
   dir: string;
   models: Discovered[];
+  /** Existing provider IDs outside the scanned directory. */
+  external: string[];
 }
 
 export interface DownloadModel {
@@ -149,14 +150,13 @@ export interface DownloadModel {
   repo: string;
   size: number;
   bytes: number;
-  state: 'available' | 'downloading' | 'paused' | 'failed' | 'installed' | 'blocked';
+  state: 'available' | 'downloading' | 'paused' | 'failed' | 'installed' | 'external' | 'blocked';
   error?: string;
 }
 
 export interface Info {
   settings_path: string;
   models_dir: string;
-  picker: boolean;
   backend: string;
   /** Physical memory and the share local models may use. */
   memory: { total: number; budget: number };
@@ -197,12 +197,13 @@ export const api = {
   }),
 
   inspect: (path: string) => request<Inspection>('POST', '/api/local/inspect', { path }),
-  pickFolder: () => request<{ path: string }>('POST', '/api/local/pick'),
   discovered: () => request<DiscoveredList>('GET', '/api/local/discovered'),
   rescan: () => request<DiscoveredList>('POST', '/api/local/rescan'),
   downloads: () => request<DownloadModel[]>('GET', '/api/local/downloads'),
   download: (id: string, pause: boolean) =>
     request<DownloadModel[]>(pause ? 'DELETE' : 'POST', `/api/local/downloads/${encodeURIComponent(id)}`),
+  removeDownload: (id: string) =>
+    request<DownloadModel[]>('DELETE', `/api/local/downloads/${encodeURIComponent(id)}/files`),
   unload: (model: string) => request<void>('POST', `/api/local/models/${encodeURIComponent(model)}/unload`),
 
   generateImage: async (model: string, prompt: string, aspect: string, resolution: string | undefined, signal: AbortSignal) => {

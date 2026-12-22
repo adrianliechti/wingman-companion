@@ -1,15 +1,12 @@
 import { useEffect, useState, type ReactNode } from 'react';
-import { Activity, Boxes, Settings2 } from 'lucide-react';
+import { Activity, Boxes } from 'lucide-react';
 import { api, type Info, type View } from './api';
 import { useLive, useViewCommand } from './live';
-import { ActivityView } from './views/ActivityView';
 import { GeneralView } from './views/GeneralView';
 import { ModelsView } from './views/ModelsView';
 
-const views: View[] = ['general', 'models', 'activity'];
-
 function isView(v: unknown): v is View {
-  return views.includes(v as View);
+  return v === 'general' || v === 'models';
 }
 
 export function App() {
@@ -47,14 +44,11 @@ export function App() {
         </div>
 
         <nav className="flex flex-col gap-0.5 px-2">
-          <NavItem view="general" current={view} onSelect={setView} icon={<Settings2 />}>
+          <NavItem view="general" current={view} onSelect={setView} icon={<Activity />}>
             General
           </NavItem>
           <NavItem view="models" current={view} onSelect={setView} icon={<Boxes />}>
             Models
-          </NavItem>
-          <NavItem view="activity" current={view} onSelect={setView} icon={<Activity />}>
-            Activity
           </NavItem>
         </nav>
 
@@ -72,9 +66,11 @@ export function App() {
       </aside>
 
       <main className="flex min-w-0 flex-1 flex-col">
-        {view === 'activity' && <ActivityView live={live} />}
-        {view === 'models' && <ModelsView info={info} live={live} />}
-        {view === 'general' && <GeneralView info={info} onSaved={loadInfo} />}
+        {view === 'models' ? (
+          <ModelsView info={info} live={live} />
+        ) : (
+          <GeneralView live={live} info={info} onSaved={loadInfo} />
+        )}
       </main>
     </div>
   );

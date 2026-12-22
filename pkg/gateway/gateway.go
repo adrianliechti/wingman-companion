@@ -36,7 +36,6 @@ type Status struct {
 	URL       string  `json:"url"`
 	Listening bool    `json:"listening"`
 	Error     string  `json:"error,omitempty"`
-	Secured   bool    `json:"secured"`
 	Models    []Model `json:"models"`
 }
 
@@ -56,8 +55,6 @@ type Gateway struct {
 
 type handler struct {
 	http.Handler
-	loopback        bool
-	token           bool
 	defaultRealtime string
 }
 
@@ -117,10 +114,18 @@ func (g *Gateway) ApplyWithDiscovered(s settings.Settings, found []local.Found) 
 	g.mu.Lock()
 	defer g.mu.Unlock()
 
+	// Enforce loopback even when the caller bypassed settings.Normalize.
+	addr, err := s.Server.LocalAddress()
+	if err != nil {
+		g.status.Error = err.Error()
+		g.notifyLocked()
+		return err
+	}
+
 	s = local.WithDiscovered(s, found)
-	inspections := make(map[string]*local.Inspection, len(found))
+	scanned := make(map[string]*local.Found, len(found))
 	for i := range found {
-		inspections[found[i].Path] = &found[i].Inspection
+		scanned[found[i].Path] = &found[i]
 	}
 
 	cfg, err := parseConfig(s)
@@ -145,14 +150,18 @@ func (g *Gateway) ApplyWithDiscovered(s settings.Settings, found []local.Found) 
 			l := *p.Local
 			// Use the scanner's report even for renamed models. Only folders
 			// outside the models directory need a separate inspection.
-			report := inspections[filepath.Clean(l.Path)]
-			if report == nil {
+			var report *local.Inspection
+			var linkTarget string
+			if f := scanned[filepath.Clean(l.Path)]; f != nil {
+				report, linkTarget = &f.Inspection, f.LinkTarget
+			} else {
 				report, _ = local.Inspect(l.Path)
 			}
 			context, memory := report.Estimate(l, budget)
 			locals = append(locals, local.Config{
 				Model:           l.Model,
 				Path:            l.Path,
+				LinkTarget:      linkTarget,
 				MemoryBytes:     memory,
 				Vision:          report != nil && report.Vision,
 				ImageGeneration: report != nil && report.ImageGeneration,
@@ -227,8 +236,6 @@ func (g *Gateway) ApplyWithDiscovered(s settings.Settings, found []local.Found) 
 
 	g.handler.Store(&handler{
 		Handler:         g.hub.Middleware(srv),
-		loopback:        isLoopback(s.Server.Address),
-		token:           s.Server.Token != "",
 		defaultRealtime: defaultRealtimeID,
 	})
 
@@ -244,9 +251,8 @@ func (g *Gateway) ApplyWithDiscovered(s settings.Settings, found []local.Found) 
 
 	g.status.Error = ""
 	g.status.Models = models
-	g.status.Secured = s.Server.Token != ""
 
-	g.listenLocked(s.Server.Address)
+	g.listenLocked(addr)
 	g.notifyLocked()
 
 	return nil
@@ -271,10 +277,10 @@ func (g *Gateway) listenLocked(addr string) {
 
 	g.addr = addr
 	g.status.Address = addr
-	g.status.URL = baseURL(addr)
+	g.status.URL = "http://" + addr + "/v1"
 	g.status.Listening = false
 
-	ln, err := net.Listen("tcp", addr)
+	ln, err := net.Listen("tcp4", addr)
 	if err != nil {
 		slog.Error("gateway listen failed", "address", addr, "error", err)
 		g.status.Error = err.Error()
@@ -282,14 +288,15 @@ func (g *Gateway) listenLocked(addr string) {
 	}
 
 	srv := &http.Server{
-		Handler:           http.HandlerFunc(g.serve),
+		Handler:           LocalOnly(http.HandlerFunc(g.serve)),
 		ReadHeaderTimeout: 10 * time.Second,
 		IdleTimeout:       2 * time.Minute,
 	}
 
 	g.srv = srv
 	g.status.Listening = true
-	g.status.URL = baseURL(ln.Addr().String())
+	g.status.Address = ln.Addr().String()
+	g.status.URL = "http://" + g.status.Address + "/v1"
 
 	slog.Info("gateway listening", "url", g.status.URL)
 
@@ -312,60 +319,41 @@ func (g *Gateway) listenLocked(addr string) {
 }
 
 func (g *Gateway) serve(w http.ResponseWriter, r *http.Request) {
-	h := g.handler.Load()
-
-	if !allowed(r, h) {
-		http.Error(w, "Forbidden: requests from web pages need a local origin or a server token", http.StatusForbidden)
-		return
-	}
-
 	if r.URL.Path == "/" {
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 		w.Write([]byte("Wingman is running\n"))
 		return
 	}
 
-	bearer(r)
-	h.ServeHTTP(w, r)
-}
-
-// ServeApp serves the API to the app's own pages, which run on another
-// origin than the gateway: it skips the origin check but sends the server
-// token, if one is set, like any client.
-func (g *Gateway) ServeApp(w http.ResponseWriter, r *http.Request, token string) {
-	r.Header.Del("Origin")
-	r.Header.Del("Authorization")
-	if token != "" {
-		r.Header.Set("Authorization", "Bearer "+token)
-	}
-
 	g.handler.Load().ServeHTTP(w, r)
 }
 
-// bearer passes the key Anthropic and Gemini clients send in their own
-// headers (or Gemini's key parameter) as the bearer token Wingman checks.
-func bearer(r *http.Request) {
-	if r.Header.Get("Authorization") != "" {
-		return
-	}
-	for _, key := range []string{r.Header.Get("X-Api-Key"), r.Header.Get("X-Goog-Api-Key"), r.URL.Query().Get("key")} {
-		if key != "" {
-			r.Header.Set("Authorization", "Bearer "+key)
-			return
-		}
-	}
+// ServeApp serves the desktop's own pages in process, on their native origin.
+func (g *Gateway) ServeApp(w http.ResponseWriter, r *http.Request) {
+	r.Header.Del("Origin")
+	r.Header.Del("Authorization")
+	g.handler.Load().ServeHTTP(w, r)
 }
 
-// allowed blocks web pages on other origins from using the local gateway
-// (and the API keys behind it) unless clients must present a token, and
-// rejects DNS rebinding on a loopback listener.
-func allowed(r *http.Request, h *handler) bool {
-	if h.loopback && !loopbackHost(r.Host) {
+// LocalOnly checks Host and browser Origin on loopback listeners, including
+// WebSocket upgrades and wingmand's optional development UI.
+func LocalOnly(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !allowed(r) {
+			http.Error(w, "Forbidden: requests require a local host and origin", http.StatusForbidden)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+func allowed(r *http.Request) bool {
+	if !loopbackHost(r.Host) {
 		return false
 	}
 
 	origin := r.Header.Get("Origin")
-	if origin == "" || h.token {
+	if origin == "" {
 		return true
 	}
 
@@ -390,29 +378,6 @@ func loopbackHost(hostport string) bool {
 
 	ip := net.ParseIP(host)
 	return ip != nil && ip.IsLoopback()
-}
-
-func isLoopback(addr string) bool {
-	host, _, err := net.SplitHostPort(addr)
-	if err != nil {
-		return false
-	}
-	if host == "" {
-		return false
-	}
-	return loopbackHost(host)
-}
-
-func baseURL(addr string) string {
-	host, port, err := net.SplitHostPort(addr)
-	if err != nil {
-		return "http://" + addr
-	}
-	switch host {
-	case "", "0.0.0.0", "::":
-		host = "127.0.0.1"
-	}
-	return "http://" + net.JoinHostPort(host, port) + "/v1"
 }
 
 // Close stops the listener, cancelling requests that do not finish in time.

@@ -54,11 +54,6 @@ export function Field({
   );
 }
 
-/** The line under a view's title saying what the view is for. */
-export function Intro({ children }: { children: ReactNode }) {
-  return <p className="hint -mt-1">{children}</p>;
-}
-
 /** A titled group of settings, divided from the one before it. */
 export function Group({ title, action, children }: { title: string; action?: ReactNode; children: ReactNode }) {
   return (
@@ -224,14 +219,12 @@ export function ErrorText({ children }: { children?: ReactNode }) {
 
 export function Dialog({
   title,
-  headerAction,
   onClose,
   children,
   footer,
   width = 'max-w-xl',
 }: {
   title: ReactNode;
-  headerAction?: ReactNode;
   onClose: () => void;
   children: ReactNode;
   footer?: ReactNode;
@@ -252,6 +245,7 @@ export function Dialog({
       className="window-no-drag fixed inset-0 flex size-full max-h-none max-w-none items-center justify-center bg-transparent p-6 text-fg backdrop:bg-black/30"
       onCancel={(e) => {
         e.preventDefault();
+        e.stopPropagation();
         onClose();
       }}
       onMouseDown={(e) => {
@@ -263,7 +257,6 @@ export function Dialog({
       >
         <header className="flex h-12 shrink-0 items-center gap-2 border-b border-border-subtle pr-2 pl-4">
           <h2 id={titleID} className="flex-1 truncate text-sm font-semibold">{title}</h2>
-          {headerAction}
           <IconButton label="Close" onClick={onClose}>
             <X />
           </IconButton>

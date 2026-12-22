@@ -17,13 +17,14 @@ import {
 import { LocalModelDialog } from '../components/LocalModelDialog';
 import { DownloadList, useDownloads } from '../components/Downloads';
 import { RemoteProviderDialog } from '../components/RemoteProviderDialog';
-import { ErrorText, Group, IconButton, Intro, MemoryEstimate, Menu, Spinner, Toggle } from '../components/ui';
+import { Dialog, ErrorText, Group, IconButton, MemoryEstimate, Menu, Spinner } from '../components/ui';
 import { architectureName, effectiveContext, estimateMemory, formatContext, formatIdle, shortPath } from '../format';
 import type { Live } from '../live';
 
 type Editing =
+  | { kind: 'downloads' }
   | { kind: 'remote'; type: RemoteType; id?: string }
-  | { kind: 'local'; provider?: Provider; defaults?: LocalOptions; external?: boolean };
+  | { kind: 'local'; provider?: Provider; initial: LocalOptions; external: boolean };
 
 /** Local models and cloud providers. */
 export function ModelsView({ info, live }: { info?: Info; live: Live }) {
@@ -32,8 +33,8 @@ export function ModelsView({ info, live }: { info?: Info; live: Live }) {
   const [error, setError] = useState<string>();
   const [editing, setEditing] = useState<Editing>();
   const [rescanning, setRescanning] = useState(false);
-  const adding = editing?.kind === 'local' && !editing.provider && !editing.defaults;
-  const downloads = useDownloads(adding);
+  const downloads = useDownloads(editing?.kind === 'downloads');
+  const folder = shortPath(discovered?.dir ?? info?.models_dir ?? '', info);
 
   // Status changes when a provider refreshes or a new local folder appears.
   useEffect(() => {
@@ -59,8 +60,6 @@ export function ModelsView({ info, live }: { info?: Info; live: Live }) {
     }
   };
 
-  const report = (p: Promise<void>) => p.catch((e) => setError((e as Error).message));
-
   const upsert = (p: Provider) => {
     if (!settings) return Promise.resolve();
     const exists = p.id && settings.providers.some((x) => x.id === p.id);
@@ -73,8 +72,6 @@ export function ModelsView({ info, live }: { info?: Info; live: Live }) {
     return save({ ...settings, providers: settings.providers.filter((p) => p.id !== id) });
   };
 
-  const setEnabled = (p: Provider, enabled: boolean) => report(upsert({ ...p, disabled: !enabled }));
-
   const rescan = async () => {
     setRescanning(true);
     try {
@@ -86,6 +83,7 @@ export function ModelsView({ info, live }: { info?: Info; live: Live }) {
     }
   };
 
+  const cloud = settings?.providers.filter((p) => p.type !== 'local') ?? [];
   const close = () => setEditing(undefined);
   const closing = (action: () => Promise<void>) => async () => {
     await action();
@@ -103,20 +101,18 @@ export function ModelsView({ info, live }: { info?: Info; live: Live }) {
           error ? <ErrorText>{error}</ErrorText> : <Spinner />
         ) : (
           <div className="flex max-w-2xl flex-col gap-4">
-            <Intro>Download a model, add a folder or connect a cloud provider.</Intro>
             <ErrorText>{error}</ErrorText>
 
             <LocalModels
               info={info}
               settings={settings}
               discovered={discovered}
+              folder={folder}
               live={live}
               progress={downloads.progress}
               rescanning={rescanning}
               onRescan={rescan}
               onOpen={setEditing}
-              onDisable={(defaults) => report(upsert({ id: '', type: 'local', disabled: true, local: defaults }))}
-              onToggle={setEnabled}
             />
 
             <Group
@@ -136,21 +132,18 @@ export function ModelsView({ info, live }: { info?: Info; live: Live }) {
               }
             >
               <div className="card row-list overflow-hidden">
-                {settings.providers.filter((p) => p.type !== 'local').length === 0 ? (
+                {cloud.length === 0 ? (
                   <Empty>Use the models of an OpenAI, Anthropic or Gemini account with its API key.</Empty>
                 ) : (
-                  settings.providers
-                    .filter((p) => p.type !== 'local')
-                    .map((p) => (
-                      <Row
-                        key={p.id}
-                        title={providerLabel(p)}
-                        subtitle={providerSummary(p, live.status?.models)}
-                        dimmed={p.disabled}
-                        onOpen={() => setEditing({ kind: 'remote', type: p.type as RemoteType, id: p.id })}
-                        toggle={<Toggle checked={!p.disabled} label="On" onChange={(on) => setEnabled(p, on)} />}
-                      />
-                    ))
+                  cloud.map((p) => (
+                    <Row
+                      key={p.id}
+                      title={providerLabel(p)}
+                      subtitle={providerSummary(p, live.status?.models)}
+                      dimmed={p.disabled}
+                      onOpen={() => setEditing({ kind: 'remote', type: p.type as RemoteType, id: p.id })}
+                    />
+                  ))
                 )}
               </div>
             </Group>
@@ -171,14 +164,17 @@ export function ModelsView({ info, live }: { info?: Info; live: Live }) {
         />
       )}
 
+      {editing?.kind === 'downloads' && (
+        <Dialog title="Download models" width="max-w-lg" onClose={close}>
+          <DownloadList downloads={downloads} folder={folder} />
+        </Dialog>
+      )}
+
       {editing?.kind === 'local' && (
         <LocalModelDialog
           info={info}
-          downloads={adding && (
-            <DownloadList downloads={downloads} folder={shortPath(discovered?.dir ?? info?.models_dir ?? '', info)} />
-          )}
+          initial={editing.initial}
           provider={editing.provider}
-          defaults={editing.defaults}
           onClose={close}
           onSave={async (p) => {
             await upsert(p);
@@ -186,7 +182,7 @@ export function ModelsView({ info, live }: { info?: Info; live: Live }) {
           }}
           onReset={
             editing.provider
-              ? { remove: !!editing.external, run: closing(() => remove(editing.provider!.id)) }
+              ? { remove: editing.external, run: closing(() => remove(editing.provider!.id)) }
               : undefined
           }
         />
@@ -202,7 +198,6 @@ function Row({
   subtitle,
   dimmed,
   onOpen,
-  toggle,
 }: {
   /** A status mark after the title. */
   badge?: ReactNode;
@@ -211,7 +206,6 @@ function Row({
   subtitle?: ReactNode;
   dimmed?: boolean;
   onOpen?: () => void;
-  toggle?: ReactNode;
 }) {
   const body = (
     <>
@@ -227,17 +221,16 @@ function Row({
     </>
   );
 
+  const row = 'flex min-h-11 w-full items-center gap-3 px-3.5 py-1.5 text-left';
+  if (!onOpen) return <div className={row}>{body}</div>;
   return (
-    <div className={`flex items-center gap-3 pr-3.5 ${onOpen ? 'hover:bg-bg-hover/60' : ''}`}>
-      {onOpen ? (
-        <button type="button" className="flex min-h-11 min-w-0 flex-1 items-center gap-3 py-1.5 pl-3.5 text-left" onClick={onOpen}>
-          {body}
-        </button>
-      ) : (
-        <div className="flex min-h-11 min-w-0 flex-1 items-center gap-3 py-1.5 pl-3.5">{body}</div>
-      )}
-      {toggle}
-    </div>
+    <button
+      type="button"
+      className={`${row} hover:bg-bg-hover/60 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-focus`}
+      onClick={onOpen}
+    >
+      {body}
+    </button>
   );
 }
 
@@ -246,7 +239,7 @@ function Empty({ children }: { children: ReactNode }) {
 }
 
 function providerSummary(provider: Provider, served?: GatewayModel[] | null) {
-  if (provider.disabled) return 'Off';
+  if (provider.disabled) return 'Disabled in settings file';
   const ids = provider.models ?? [];
   const types = new Set(served?.filter((m) => m.kind === 'remote' && ids.includes(m.id)).map((m) => m.type));
   const capabilities = [
@@ -288,61 +281,46 @@ const stateNames: Record<ModelState, string> = {
 
 interface LocalRow {
   key: string;
-  model: string;
   provider?: Provider;
   found?: Discovered;
-  kind: 'auto' | 'custom' | 'external' | 'unsupported' | 'taken';
 }
 
 function LocalModels({
   info,
   settings,
   discovered,
+  folder,
   live,
   progress,
   rescanning,
   onRescan,
   onOpen,
-  onDisable,
-  onToggle,
 }: {
   info?: Info;
   settings: Settings;
   discovered?: DiscoveredList;
+  folder: string;
   live: Live;
   progress?: string;
   rescanning: boolean;
   onRescan: () => void;
   onOpen: (editing: Editing) => void;
-  onDisable: (defaults: LocalOptions) => void;
-  onToggle: (p: Provider, enabled: boolean) => void;
 }) {
   const rows = useMemo(() => {
     const result: LocalRow[] = [];
-    const matched = new Set<string>();
+    const configured = new Map(settings.providers.filter((p) => p.type === 'local').map((p) => [p.id, p]));
 
-    for (const d of discovered?.models ?? []) {
-      const provider = settings.providers.find((p) => p.id === d.provider);
-      if (provider) {
-        matched.add(provider.id);
-        result.push({ key: d.path, model: provider.local?.model ?? d.suggested_model, provider, found: d, kind: 'custom' });
-      } else if (!d.supported || d.error) {
-        result.push({ key: d.path, model: d.name, found: d, kind: 'unsupported' });
-      } else {
-        result.push({ key: d.path, model: d.defaults.model, found: d, kind: d.served ? 'auto' : 'taken' });
-      }
+    for (const found of discovered?.models ?? []) {
+      const provider = found.provider ? configured.get(found.provider) : undefined;
+      result.push({ key: found.path, found, provider });
     }
 
-    for (const p of settings.providers) {
-      if (p.type === 'local' && !matched.has(p.id)) {
-        result.push({ key: p.id, model: p.local?.model ?? '', provider: p, kind: 'external' });
-      }
+    for (const id of discovered?.external ?? []) {
+      const provider = configured.get(id);
+      if (provider) result.push({ key: id, provider });
     }
-
     return result;
   }, [settings, discovered]);
-
-  const folder = shortPath(discovered?.dir ?? info?.models_dir ?? '', info);
 
   return (
     <Group
@@ -360,100 +338,67 @@ function LocalModels({
           {progress && <span className="tabular text-xs text-fg-muted" title="Downloading">{progress}</span>}
           <IconButton
             className="btn-ghost size-6"
-            label="Add local model"
-            title="Download a model or add a folder"
+            label="Download models"
             aria-haspopup="dialog"
-            onClick={() => onOpen({ kind: 'local' })}
+            onClick={() => onOpen({ kind: 'downloads' })}
           >
             <Plus />
           </IconButton>
         </>
       }
     >
-
       <div className="card row-list overflow-hidden">
-        {rows.length === 0 && (
-          <Empty>
-            Use + to download a model or add an existing folder.
-          </Empty>
-        )}
+        {rows.length === 0 && <Empty>Use + to download a model.</Empty>}
 
-        {rows.map((row) => {
-          const p = row.provider;
-          const found = row.found;
-          const served = live.status?.models?.find((m) => m.id === row.model);
-          const options = p?.local ?? found?.defaults;
-          const status = live.models.find((m) => m.model === row.model && m.path === options?.path);
+        {rows.map(({ key, found, provider }) => {
+          if (found && !provider && (!found.supported || found.error)) {
+            return (
+              <Row
+                key={key}
+                title={found.name}
+                subtitle={<span title={found.error || found.reason}>Not supported</span>}
+                dimmed
+              />
+            );
+          }
+
+          const options = provider?.local ?? found?.defaults;
+          if (!options) return null;
+
+          const { model, path } = options;
+          const taken = !!found && !provider && !found.served;
+          const served = live.status?.models?.find((m) => m.id === model);
+          const status = live.models.find((m) => m.model === model && m.path === path);
           const state = status?.state;
-          const badge = state && state !== 'unloaded' && !p?.disabled && (
+          const badge = state && state !== 'unloaded' && !provider?.disabled && (
             <span className="dot" data-state={state} title={stateNames[state]} aria-label={stateNames[state]} />
           );
-          // The manager reports the same estimate it reserves. Disabled
-          // folders are outside the manager but still have an inspection.
+          // A folder outside the manager may still have a memory estimate.
           const budget = info?.memory.budget;
-          const bytes = status?.memory_bytes ?? (found?.supported && options
+          const bytes = status?.memory_bytes ?? (found?.supported
             ? estimateMemory(found, options, effectiveContext(found, options, budget))
             : undefined);
-          const memory = <MemoryEstimate bytes={bytes} budget={budget} />;
+          const subtitle = provider?.disabled
+            ? 'Disabled in settings file'
+            : taken ? 'Another model already uses this name. Open it to rename.' : summary(options, found, info, served);
 
-          switch (row.kind) {
-            case 'unsupported':
-              return (
-                <Row
-                  key={row.key}
-                  title={row.model}
-                  subtitle={<span title={found!.error || found!.reason}>Not supported</span>}
-                  dimmed
-                />
-              );
-
-            case 'taken':
-              return (
-                <Row
-                  key={row.key}
-                  title={row.model}
-                  subtitle="Another model already uses this name. Open it to rename."
-                  detail={memory}
-                  dimmed
-                  onOpen={() => onOpen({ kind: 'local', defaults: found!.defaults })}
-                />
-              );
-
-            case 'auto':
-              return (
-                <Row
-                  key={row.key}
-                  badge={badge}
-                  detail={memory}
-                  title={row.model}
-                  subtitle={summary(found!.defaults, found, info)}
-                  onOpen={() => onOpen({ kind: 'local', defaults: found!.defaults })}
-                  toggle={<Toggle checked label="On" onChange={() => onDisable(found!.defaults)} />}
-                />
-              );
-
-            default:
-              return (
-                <Row
-                  key={row.key}
-                  badge={badge}
-                  detail={memory}
-                  title={row.model}
-                  subtitle={p!.disabled ? 'Off' : p!.local ? summary(p!.local, found, info, served) : ''}
-                  dimmed={p!.disabled}
-                  onOpen={() =>
-                    onOpen({ kind: 'local', provider: p, external: row.kind === 'external' })
-                  }
-                  toggle={<Toggle checked={!p!.disabled} label="On" onChange={(on) => onToggle(p!, on)} />}
-                />
-              );
-          }
+          return (
+            <Row
+              key={key}
+              title={model}
+              badge={badge}
+              detail={<MemoryEstimate bytes={bytes} budget={budget} />}
+              subtitle={subtitle}
+              dimmed={provider?.disabled || taken}
+              onOpen={() => onOpen({ kind: 'local', provider, initial: options, external: !found })}
+            />
+          );
         })}
       </div>
 
-      {rows.length > 0 && (
+      {folder && (
         <p className="hint">
-          Models in <span className="selectable font-mono break-all">{folder}</span> are added automatically.
+          Wingman scans <span className="selectable font-mono break-all">{folder}</span> automatically.
         </p>
       )}
     </Group>

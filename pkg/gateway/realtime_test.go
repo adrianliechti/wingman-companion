@@ -11,24 +11,23 @@ import (
 )
 
 // Wingman opens the upstream connection lazily on the first turn. Exercise
-// the real listener, auth, upgrade, routing and wire protocol without a key.
+// the real listener, origin checks, upgrade, routing and wire protocol without a key.
 func TestRealtimeWebSocket(t *testing.T) {
 	s := testSettings()
-	s.Server.Token = "ws-token"
 	s.Providers[1].Models = []string{"gpt-realtime-whisper", "gpt-transcribe", "gpt-realtime-2.1", "gpt-live-transcribe", "gpt-realtime-translate"}
 	s.Providers[3].Disabled = false
 	s.Providers[3].Models = []string{"gemini-4-live", "gemini-4-live-translate", "gemini-3.5-transcribe-live"}
 	_, hub, base := newTestGateway(t, s)
 	ws := "ws" + strings.TrimPrefix(base, "http") + "/v1/realtime"
-	headers := http.Header{"Authorization": {"Bearer " + s.Server.Token}}
+	foreign := http.Header{"Origin": {"https://app.example"}, "Authorization": {"Bearer old-token"}}
 
 	for _, tc := range []struct {
 		query  string
 		header http.Header
 		status int
 	}{
-		{"?model=gpt-realtime-2.1", nil, http.StatusUnauthorized},
-		{"?model=tiny", headers, http.StatusNotFound},
+		{"?model=gpt-realtime-2.1", foreign, http.StatusForbidden},
+		{"?model=tiny", nil, http.StatusNotFound},
 	} {
 		conn, resp, err := websocket.DefaultDialer.DialContext(t.Context(), ws+tc.query, tc.header)
 		if conn != nil {
@@ -53,7 +52,7 @@ func TestRealtimeWebSocket(t *testing.T) {
 		t.Run(tc.model, func(t *testing.T) {
 			records, stop := hub.Subscribe()
 			defer stop()
-			conn, _, err := websocket.DefaultDialer.DialContext(t.Context(), ws+tc.path, headers)
+			conn, _, err := websocket.DefaultDialer.DialContext(t.Context(), ws+tc.path, nil)
 			if err != nil {
 				t.Fatal(err)
 			}

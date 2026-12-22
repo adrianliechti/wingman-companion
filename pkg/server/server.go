@@ -39,8 +39,8 @@ type Options struct {
 	// UI holds the built web assets.
 	UI fs.FS
 
-	// PickFolder opens a native folder chooser; nil when unavailable.
-	PickFolder func(title string) (string, error)
+	// Trash moves a verified download to the system Trash.
+	Trash func(path string) error
 
 	// ShowWindow brings the app's window to the front, or opens one with
 	// params; NewWindow always opens another; Quit ends the app. All are nil
@@ -62,10 +62,10 @@ type Server struct {
 	navs  map[chan string]struct{}
 }
 
-// views the window can show; a chat opens in a window of its own.
-var views = map[string]bool{"activity": true, "chat": true, "general": true, "models": true}
-
 func New(opts Options) *Server {
+	if opts.Trash == nil {
+		opts.Trash = moveToTrash
+	}
 	s := &Server{opts: opts, mux: http.NewServeMux(), navs: map[chan string]struct{}{}}
 
 	s.mux.HandleFunc("GET /api/info", s.handleInfo)
@@ -73,12 +73,12 @@ func New(opts Options) *Server {
 	s.mux.HandleFunc("PUT /api/settings", s.handlePutSettings)
 	s.mux.HandleFunc("POST /api/catalog", s.handleCatalog)
 	s.mux.HandleFunc("POST /api/local/inspect", s.handleInspect)
-	s.mux.HandleFunc("POST /api/local/pick", s.handlePick)
 	s.mux.HandleFunc("GET /api/local/discovered", s.handleDiscovered)
 	s.mux.HandleFunc("POST /api/local/rescan", s.handleRescan)
 	s.mux.HandleFunc("GET /api/local/downloads", s.handleDownloads)
 	s.mux.HandleFunc("POST /api/local/downloads/{model}", s.handleDownloads)
 	s.mux.HandleFunc("DELETE /api/local/downloads/{model}", s.handleDownloads)
+	s.mux.HandleFunc("DELETE /api/local/downloads/{model}/files", s.handleRemoveDownload)
 	s.mux.HandleFunc("POST /api/local/models/{model}/load", s.handleLoad)
 	s.mux.HandleFunc("POST /api/local/models/{model}/unload", s.handleUnload)
 	s.mux.HandleFunc("GET /api/activity", s.handleActivity)
@@ -90,6 +90,8 @@ func New(opts Options) *Server {
 	s.mux.Handle("/api/gateway/", http.StripPrefix("/api/gateway", http.HandlerFunc(s.handleGateway)))
 
 	if opts.UI != nil {
+		// Unknown API routes should not fall through to the app's index page.
+		s.mux.Handle("/api/", http.NotFoundHandler())
 		s.mux.Handle("/", spa(opts.UI))
 	}
 
@@ -105,7 +107,6 @@ func (s *Server) handleInfo(w http.ResponseWriter, r *http.Request) {
 		"settings_path": s.opts.Settings.Path(),
 		"models_dir":    s.opts.Models.Dir,
 		"memory":        local.SystemMemory(s.opts.Settings.Get().Engine.MemoryPercent()),
-		"picker":        s.opts.PickFolder != nil,
 		"backend":       settings.DefaultBackend(),
 	})
 }
@@ -325,7 +326,7 @@ type discovered struct {
 
 func (s *Server) discovered() map[string]any {
 	found := s.opts.Models.Scan()
-	current := s.opts.Settings.Get()
+	current, external := s.opts.Models.Configured(s.opts.Settings.Get(), found)
 	effective := local.WithDiscovered(current, found)
 
 	models := []discovered{}
@@ -343,7 +344,7 @@ func (s *Server) discovered() map[string]any {
 		models = append(models, d)
 	}
 
-	return map[string]any{"dir": s.opts.Models.Dir, "models": models}
+	return map[string]any{"dir": s.opts.Models.Dir, "models": models, "external": external}
 }
 
 func (s *Server) handleDiscovered(w http.ResponseWriter, r *http.Request) {
@@ -373,6 +374,10 @@ func (s *Server) handleDownloads(w http.ResponseWriter, r *http.Request) {
 	case http.MethodDelete:
 		err = d.Pause(r.PathValue("model"))
 	}
+	writeDownloads(w, d, err)
+}
+
+func writeDownloads(w http.ResponseWriter, d *download.Manager, err error) {
 	if err != nil {
 		status := http.StatusConflict
 		if errors.Is(err, download.ErrUnknown) {
@@ -382,21 +387,6 @@ func (s *Server) handleDownloads(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, d.List())
-}
-
-func (s *Server) handlePick(w http.ResponseWriter, r *http.Request) {
-	if s.opts.PickFolder == nil {
-		writeError(w, http.StatusNotImplemented, errors.New("folder picker unavailable"))
-		return
-	}
-
-	dir, err := s.opts.PickFolder("Choose a model folder")
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, err)
-		return
-	}
-
-	writeJSON(w, map[string]string{"path": dir})
 }
 
 func (s *Server) handleLoad(w http.ResponseWriter, r *http.Request) {
@@ -445,13 +435,21 @@ func (s *Server) handleUsage(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, s.opts.Activity.Usage.Since(min(max(days, 1), activity.UsageDays)))
 }
 
-// Each chat opens separately. General, Models and Activity share a Settings
+// Each chat opens separately. General and Models share a Settings
 // window, which gets the requested view by URL on open or by event on reuse.
 func (s *Server) handleWindow(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		View string `json:"view"`
 	}
-	if err := readJSON(r, &req); err != nil || !views[req.View] {
+	if err := readJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, err)
+		return
+	}
+	switch req.View {
+	case "activity": // Older links open the same content in General.
+		req.View = "general"
+	case "general", "models", "chat":
+	default:
 		writeError(w, http.StatusBadRequest, errors.New("unknown view"))
 		return
 	}
@@ -475,7 +473,7 @@ func (s *Server) handleWindow(w http.ResponseWriter, r *http.Request) {
 
 // handleGateway gives the page's chat the API under /api/gateway/v1/...
 func (s *Server) handleGateway(w http.ResponseWriter, r *http.Request) {
-	s.opts.Gateway.ServeApp(w, r, s.opts.Settings.Get().Server.Token)
+	s.opts.Gateway.ServeApp(w, r)
 }
 
 func (s *Server) handleQuit(w http.ResponseWriter, r *http.Request) {

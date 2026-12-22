@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"iter"
 	"log/slog"
+	"path/filepath"
 	"runtime/debug"
 	"slices"
 	"sync"
@@ -49,6 +50,7 @@ type Opener func(dir string, opts engine.Options) (Engine, error)
 type Config struct {
 	Model           string
 	Path            string
+	LinkTarget      string
 	Options         engine.Options
 	Vision          bool
 	ImageGeneration bool
@@ -98,6 +100,7 @@ type Manager struct {
 	order    []string
 	models   map[string]*Model
 	retiring []*Model // removed or reconfigured, still holding memory
+	removing string   // folder reserved for removal, including assistant weights
 	budget   int64
 	changed  chan struct{}
 	closed   bool
@@ -187,7 +190,8 @@ func (m *Manager) Sync(budget int64, configs []Config) {
 }
 
 func sameEngine(a, b Config) bool {
-	return a.Path == b.Path && a.Options == b.Options && a.ImageGeneration == b.ImageGeneration && a.Vision == b.Vision
+	return a.Path == b.Path && a.LinkTarget == b.LinkTarget && a.Options == b.Options &&
+		a.ImageGeneration == b.ImageGeneration && a.Vision == b.Vision
 }
 
 // retireLocked releases a removed model as soon as nothing uses it.
@@ -267,6 +271,55 @@ func (m *Manager) Unload(id string) error {
 	}
 
 	return nil
+}
+
+func (lm *Model) usesFolder(dir string) bool {
+	return dir != "" && (filepath.Clean(lm.cfg.Path) == dir ||
+		(lm.cfg.Options.DFlash2 != "" && filepath.Clean(lm.cfg.Options.DFlash2) == dir))
+}
+
+// ReserveRemoval keeps new requests out until the caller has moved the files
+// and updated the gateway. Allow idle engines to close their mapped weights.
+func (m *Manager) ReserveRemoval(ctx context.Context, dir string) (release func(), err error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.removing != "" || m.closed {
+		return nil, errors.New("local models are busy")
+	}
+	dir = filepath.Clean(dir)
+	var affected []*Model
+	for _, lm := range m.models {
+		if lm.usesFolder(dir) {
+			affected = append(affected, lm)
+		}
+	}
+	for _, lm := range m.retiring {
+		if lm.usesFolder(dir) {
+			affected = append(affected, lm)
+		}
+	}
+	for _, lm := range affected {
+		if lm.busyLocked() || lm.state == StateLoading {
+			return nil, fmt.Errorf("%s is in use. Try again when it is idle", lm.cfg.Model)
+		}
+	}
+	m.removing = dir
+	for _, lm := range affected {
+		if lm.state == StateReady {
+			m.unloadLocked(lm)
+		}
+		for lm.state == StateUnloading {
+			if err := m.waitLocked(ctx, m.changed); err != nil {
+				m.removing = ""
+				return nil, err
+			}
+		}
+	}
+	return func() {
+		m.mu.Lock()
+		m.removing = ""
+		m.mu.Unlock()
+	}, nil
 }
 
 // Close unloads every model, waiting at most until ctx ends.
@@ -567,7 +620,7 @@ func (lm *Model) acquire(ctx context.Context) error {
 	var waited *loadAttempt
 
 	for {
-		if lm.removed {
+		if lm.removed || lm.usesFolder(m.removing) {
 			return ErrRemoved
 		}
 		if err := ctx.Err(); err != nil {

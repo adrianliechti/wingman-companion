@@ -27,8 +27,7 @@ type Options struct {
 	// ModelsDir defaults to settings.ModelsDir().
 	ModelsDir string
 
-	UI         fs.FS
-	PickFolder func(title string) (string, error)
+	UI fs.FS
 
 	// ShowWindow, NewWindow and Quit control the desktop windows; nil
 	// without them.
@@ -108,7 +107,6 @@ func Start(opts Options) (*App, error) {
 		Downloads:  a.Downloads,
 		Apply:      a.Apply,
 		UI:         opts.UI,
-		PickFolder: opts.PickFolder,
 		ShowWindow: opts.ShowWindow,
 		NewWindow:  opts.NewWindow,
 		Quit:       opts.Quit,
@@ -130,7 +128,7 @@ func (a *App) Apply(s settings.Settings) error {
 
 func (a *App) apply(s settings.Settings, found []local.Found) error {
 	a.scanned = fingerprint(found)
-
+	s, _ = a.Models.Configured(s, found)
 	return a.Gateway.ApplyWithDiscovered(s, found)
 }
 
@@ -166,7 +164,7 @@ func (a *App) watch(ctx context.Context) {
 func fingerprint(found []local.Found) string {
 	var b strings.Builder
 	for _, f := range found {
-		fmt.Fprintf(&b, "%s|%s|%t|%s|%t|%t|%s|%s\n", f.Path, f.SuggestedModel, f.Supported, f.Architecture, f.Vision, f.ImageGeneration, f.Assistant, f.Error)
+		fmt.Fprintf(&b, "%s|%s|%s|%t|%s|%t|%t|%s|%s\n", f.Path, f.LinkTarget, f.SuggestedModel, f.Supported, f.Architecture, f.Vision, f.ImageGeneration, f.Assistant, f.Error)
 	}
 	return b.String()
 }

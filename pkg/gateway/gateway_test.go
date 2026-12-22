@@ -48,7 +48,6 @@ func (fakeEngine) Close()                {}
 func TestImageCapabilitiesAndRouting(t *testing.T) {
 	s := testSettings()
 	s.Providers = s.Providers[:1]
-	s.Server.Token = "test-token"
 	s.Normalize()
 	g, hub, _ := newTestGateway(t, s)
 	// The customized model keeps its served name and gets vision from the
@@ -73,7 +72,7 @@ func TestImageCapabilitiesAndRouting(t *testing.T) {
 		req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/"+path, strings.NewReader(body))
 		req.Header.Set("Content-Type", "application/json")
 		w := httptest.NewRecorder()
-		g.ServeApp(w, req, s.Server.Token)
+		g.ServeApp(w, req)
 		return w
 	}
 	var buf bytes.Buffer
@@ -299,31 +298,26 @@ func TestRejectsForeignOriginsAndRebinding(t *testing.T) {
 	}
 }
 
-func TestServerToken(t *testing.T) {
-	s := testSettings()
-	s.Server.Token = "secret-token"
-	_, _, base := newTestGateway(t, s)
-
-	if resp, _ := do(t, "GET", base+"/v1/models", "", nil); resp.StatusCode != 401 {
-		t.Fatalf("without token: %d", resp.StatusCode)
-	}
-
-	auth := map[string]string{"Authorization": "Bearer secret-token", "Origin": "https://app.example"}
-	if resp, body := do(t, "GET", base+"/v1/models", "", auth); resp.StatusCode != 200 {
-		t.Fatalf("with token: %d %s", resp.StatusCode, body)
-	}
-
-	// Anthropic and Gemini clients send the key in their own headers.
-	for _, header := range []string{"x-api-key", "x-goog-api-key"} {
-		if resp, body := do(t, "GET", base+"/v1/models", "", map[string]string{header: "secret-token"}); resp.StatusCode != 200 {
-			t.Fatalf("%s: %d %s", header, resp.StatusCode, body)
+func TestGatewayOnlyListensOnLoopback(t *testing.T) {
+	g, _, base := newTestGateway(t, testSettings())
+	for _, address := range []string{"0.0.0.0:0", "[::]:0", ":0", "192.0.2.1:0", "unresolvable.invalid:0"} {
+		// Bypass Normalize to exercise the gateway's own binding decision.
+		s := testSettings()
+		s.Server.Address = address
+		if err := g.Apply(s); err != nil {
+			t.Fatal(err)
+		}
+		st := g.Status()
+		if !st.Listening || !strings.HasPrefix(st.Address, "127.0.0.1:") || st.URL != base+"/v1" {
+			t.Fatalf("listener for %q: %+v", address, st)
 		}
 	}
-	if resp, body := do(t, "GET", base+"/v1/models?key=secret-token", "", nil); resp.StatusCode != 200 {
-		t.Fatalf("key parameter: %d %s", resp.StatusCode, body)
+	if resp, _ := do(t, "GET", base+"/v1/models", "", nil); resp.StatusCode != http.StatusOK {
+		t.Fatalf("local client without a token: %d", resp.StatusCode)
 	}
-	if resp, _ := do(t, "GET", base+"/v1/models", "", map[string]string{"x-api-key": "wrong"}); resp.StatusCode != 401 {
-		t.Fatalf("wrong key: %d", resp.StatusCode)
+	headers := map[string]string{"Authorization": "Bearer old-token", "Origin": "https://app.example"}
+	if resp, _ := do(t, "GET", base+"/v1/models", "", headers); resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("external origin with credentials: %d", resp.StatusCode)
 	}
 }
 
@@ -369,23 +363,13 @@ func TestParseConfigTypes(t *testing.T) {
 	}
 }
 
-func TestServeAppSkipsTheOriginAndSendsTheToken(t *testing.T) {
-	s := testSettings()
-	s.Server.Token = "secret-token"
-	g, _, _ := newTestGateway(t, s)
-
-	serve := func(token string) int {
-		req := httptest.NewRequestWithContext(t.Context(), "GET", "/v1/models", nil)
-		req.Header.Set("Origin", "wails://wingman")
-		rec := httptest.NewRecorder()
-		g.ServeApp(rec, req, token)
-		return rec.Code
-	}
-
-	if code := serve("secret-token"); code != 200 {
-		t.Fatalf("app page: %d", code)
-	}
-	if code := serve("wrong"); code != 401 {
-		t.Fatalf("wrong token: %d", code)
+func TestServeAppAcceptsDesktopOrigin(t *testing.T) {
+	g, _, _ := newTestGateway(t, testSettings())
+	req := httptest.NewRequestWithContext(t.Context(), "GET", "/v1/models", nil)
+	req.Header.Set("Origin", "wails://wingman")
+	rec := httptest.NewRecorder()
+	g.ServeApp(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("app page: %d", rec.Code)
 	}
 }

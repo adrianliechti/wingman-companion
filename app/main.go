@@ -19,7 +19,6 @@ var trayIcon []byte
 func main() {
 	a, err := app.Start(app.Options{
 		UI:         desktop.DistFS,
-		PickFolder: shell.PickFolder,
 		ShowWindow: shell.ShowWindow,
 		// Chats open independently. ShowWindow should only find Settings.
 		NewWindow: func(params map[string]string) error {
@@ -57,7 +56,6 @@ func main() {
 			{Separator: true},
 			{Title: "General", Command: "general", Key: "1"},
 			{Title: "Models", Command: "models", Key: "2"},
-			{Title: "Activity", Command: "activity", Key: "3"},
 			{Separator: true},
 		},
 

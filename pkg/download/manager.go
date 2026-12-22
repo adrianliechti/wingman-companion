@@ -17,7 +17,7 @@ type Model struct {
 	Repo  string `json:"repo"`
 	Size  int64  `json:"size"`
 	Bytes int64  `json:"bytes"`
-	State string `json:"state"` // available, downloading, paused, failed, installed, blocked
+	State string `json:"state"` // available, downloading, paused, failed, installed, external, blocked
 	Error string `json:"error,omitempty"`
 }
 
@@ -52,9 +52,14 @@ func (m *Manager) List() []Model {
 	for _, s := range m.snapshots {
 		id := s.id()
 		model := Model{ID: id, Repo: s.repo, Size: s.size, State: "available"}
-		if _, err := os.Lstat(filepath.Join(m.dir, id)); err == nil {
-			model.State = "installed"
-			model.Bytes = model.Size
+		dir := filepath.Join(m.dir, id)
+		if _, err := os.Lstat(dir); err == nil {
+			if s.matches(dir) {
+				model.State = "installed"
+				model.Bytes = model.Size
+			} else {
+				model.State = "external"
+			}
 		} else if m.active == id {
 			model.State = "downloading"
 		} else if msg := m.failures[id]; msg != "" {
@@ -63,7 +68,7 @@ func (m *Manager) List() []Model {
 			model.State = "blocked"
 		}
 		stage := filepath.Join(m.dir, s.staging())
-		if info, err := os.Lstat(stage); err == nil && info.IsDir() && model.State != "installed" {
+		if info, err := os.Lstat(stage); err == nil && info.IsDir() && model.State != "installed" && model.State != "external" {
 			for _, f := range s.files {
 				if st, err := os.Stat(filepath.Join(stage, f.name)); err == nil {
 					model.Bytes += min(st.Size(), f.size)
@@ -149,6 +154,43 @@ func (m *Manager) Pause(id string) error {
 		return errors.New("download is not running")
 	}
 	m.cancel()
+	return nil
+}
+
+// InstalledPath only resolves catalog IDs, never user-supplied paths.
+func (m *Manager) InstalledPath(id string) (string, error) {
+	for _, s := range m.snapshots {
+		if s.id() != id {
+			continue
+		}
+		dir := filepath.Join(m.dir, s.id())
+		if !s.matches(dir) {
+			return "", errors.New("the folder no longer matches this download. Manage it on disk instead")
+		}
+		return dir, nil
+	}
+	return "", ErrUnknown
+}
+
+// Remove serializes uninstalling with downloads. Recheck the files because
+// the user may have changed them during confirmation or engine shutdown.
+func (m *Manager) Remove(id string, trash func(string) error) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.closed {
+		return errors.New("downloader is shutting down")
+	}
+	if m.active != "" {
+		return errors.New("pause the current download first")
+	}
+	dir, err := m.InstalledPath(id)
+	if err != nil {
+		return err
+	}
+	if err := trash(dir); err != nil {
+		return err
+	}
+	delete(m.failures, id)
 	return nil
 }
 
