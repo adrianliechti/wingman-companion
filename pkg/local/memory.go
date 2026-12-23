@@ -37,6 +37,9 @@ type ContextSize struct {
 // a context length. It covers what wingman-engine reports and excludes
 // activations and device overhead.
 func (i *Inspection) MemoryBytes(l settings.Local, tokens int) int64 {
+	if i.SpeechGeneration || i.Transcription {
+		return i.WeightBytes[0]
+	}
 	if i.ImageGeneration && l.Backend == "cpu" {
 		l.Bits = 0
 	}
@@ -73,6 +76,9 @@ func (i *Inspection) MemoryBytes(l settings.Local, tokens int) int64 {
 func (i *Inspection) Estimate(l settings.Local, budget int64) (int, int64) {
 	if i == nil || !i.Supported {
 		return l.Context, 0
+	}
+	if i.SpeechGeneration || i.Transcription {
+		return 0, i.WeightBytes[0]
 	}
 	context := l.Context
 	if context == 0 {

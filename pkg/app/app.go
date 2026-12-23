@@ -164,7 +164,8 @@ func (a *App) watch(ctx context.Context) {
 func fingerprint(found []local.Found) string {
 	var b strings.Builder
 	for _, f := range found {
-		fmt.Fprintf(&b, "%s|%s|%s|%t|%s|%t|%t|%s|%s\n", f.Path, f.LinkTarget, f.SuggestedModel, f.Supported, f.Architecture, f.Vision, f.ImageGeneration, f.Assistant, f.Error)
+		fmt.Fprintf(&b, "%s|%s|%s|%t|%s|%t|%t|%t|%t|%t|%s|%s\n", f.Path, f.LinkTarget, f.SuggestedModel,
+			f.Supported, f.Architecture, f.Vision, f.ImageGeneration, f.SpeechGeneration, f.Transcription, f.Watermark, f.Assistant, f.Error)
 	}
 	return b.String()
 }

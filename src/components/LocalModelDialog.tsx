@@ -110,7 +110,9 @@ export function LocalModelDialog({
       onSave({
         ...(provider ?? { id: '', type: 'local' }),
         type: 'local',
-        local: { ...options, architecture: arch },
+        local: speech
+          ? { model: options.model, path: options.path, architecture: arch, backend, idle_timeout: options.idle_timeout, bits: 0 }
+          : { ...options, architecture: arch },
       }),
     );
 
@@ -118,7 +120,8 @@ export function LocalModelDialog({
   const canSave = !!inspection?.supported && options.model.trim() !== '' && !saving;
 
   const budget = info?.memory.budget;
-  const language = inspection?.supported && !inspection.image_generation ? inspection : undefined;
+  const speech = inspection?.supported && (inspection.speech_generation || inspection.transcription) ? inspection : undefined;
+  const language = inspection?.supported && !inspection.image_generation && !speech ? inspection : undefined;
   const auto = language ? autoContext(language, options, budget) : 0;
   const context = options.context || auto;
   const memory = inspection?.supported ? estimateMemory(inspection, options, context) : 0;
@@ -158,6 +161,11 @@ export function LocalModelDialog({
   const folder = (
     <Field label="Folder" group>
       <span className="selectable truncate text-xs text-fg-muted" title={options.path}>{options.path}</span>
+    </Field>
+  );
+  const idle = (
+    <Field label="Unload when idle for">
+      <Select value={options.idle_timeout} options={idleChoices} onChange={(v) => set({ idle_timeout: v })} />
     </Field>
   );
 
@@ -225,15 +233,30 @@ export function LocalModelDialog({
           </>
         )}
 
+        {speech && (
+          <>
+            <p className="hint">
+              {speech.speech_generation
+                ? 'Reads English text aloud. ' + (speech.watermark ? 'Includes the Perth audio watermark.' : 'This copy has no Perth watermark.')
+                : 'Transcribes recordings and detects the spoken language automatically.'}
+              {speech.sample_rate && ` Uses ${speech.sample_rate / 1000} kHz mono audio.`}
+            </p>
+            <div className="grid gap-4 sm:grid-cols-2">
+              {device}
+              {idle}
+            </div>
+            <MemoryUse bytes={memory} info={info} />
+            {folder}
+          </>
+        )}
+
         {language && (
           <>
             <div className="grid gap-4 sm:grid-cols-2">
               <Field label="Context length">
                 <Select value={options.context ?? 0} options={contextOptions} onChange={(v) => set({ context: v })} />
               </Field>
-              <Field label="Unload when idle for">
-                <Select value={options.idle_timeout} options={idleChoices} onChange={(v) => set({ idle_timeout: v })} />
-              </Field>
+              {idle}
             </div>
 
             <MemoryUse bytes={memory} info={info} />

@@ -246,7 +246,8 @@ function providerSummary(provider: Provider, served?: GatewayModel[] | null) {
     types.has('completer') && 'Chat',
     types.has('realtime') && 'Realtime',
     types.has('renderer') && 'Images',
-    (types.has('transcriber') || types.has('synthesizer')) && 'Speech',
+    types.has('synthesizer') && 'Text to speech',
+    types.has('transcriber') && 'Speech to text',
     types.has('embedder') && 'Embeddings',
   ].filter(Boolean);
   return (
@@ -263,6 +264,8 @@ function summary(l: LocalOptions, found?: Discovered, info?: Info, served?: Gate
     return [...parts, 'Image generation', l.bits ? `${l.bits}-bit` : 'Original weights'].join(' · ');
   }
   if (found?.vision || served?.vision) parts.push('Vision');
+  if (found?.speech_generation || served?.type === 'synthesizer') parts.push('Text to speech');
+  if (found?.transcription || served?.type === 'transcriber') parts.push('Speech to text');
   if (found?.contexts?.length) {
     const context = effectiveContext(found, l, info?.memory.budget);
     parts.push(`${formatContext(context)} context`);

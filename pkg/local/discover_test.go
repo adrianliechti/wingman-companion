@@ -181,3 +181,43 @@ func TestAssistantWithoutBaseIsNotAServedModel(t *testing.T) {
 		t.Fatalf("standalone assistant: %+v", got)
 	}
 }
+
+func TestScannerFindsSpeechCheckpoints(t *testing.T) {
+	root := t.TempDir()
+	for _, marker := range []struct{ dir, name, content string }{
+		{"Speaker", "t3_turbo_v1.safetensors", ""},
+		{"Listener", "config.json", `{"model_type":"whisper"}`},
+	} {
+		dir := filepath.Join(root, marker.dir)
+		if err := os.Mkdir(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, marker.name), []byte(marker.content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// The engine recognizes incomplete folders even when the user renamed
+	// them. They become servable only after all required files are present.
+	scan := NewScanner(root).Scan()
+	if len(scan) != 2 || scan[0].Architecture != "whisper" || scan[1].Architecture != "chatterbox_turbo" {
+		t.Fatalf("detected checkpoints: %+v", scan)
+	}
+	if got := WithDiscovered(settings.Default(), scan); len(got.Providers) != 0 {
+		t.Fatalf("serving an incomplete snapshot: %+v", got)
+	}
+}
+
+func TestSpeechDefaultsAndEstimates(t *testing.T) {
+	for _, i := range []Inspection{{SpeechGeneration: true}, {Transcription: true}} {
+		i.Supported = true
+		i.WeightBytes = map[int]int64{0: 123}
+		l := DefaultLocal(Found{Inspection: i})
+		if l.Bits != 0 || l.Context != 0 || l.IdleTimeout != DefaultIdleTimeout {
+			t.Fatalf("defaults: %+v", l)
+		}
+		l.Bits, l.KVBits, l.Context = 4, 4, 8192 // legacy language model settings
+		if context, bytes := i.Estimate(l, 100); context != 0 || bytes != 123 {
+			t.Fatalf("estimated %d tokens, %d bytes", context, bytes)
+		}
+	}
+}

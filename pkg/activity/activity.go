@@ -211,6 +211,7 @@ func (h *Hub) Middleware(next http.Handler) http.Handler {
 			h.update(rec, func(rec *Record) {
 				rec.DurationMs = ms(time.Since(start))
 				rec.Status = sw.status
+				rec.Stream = rec.Stream || strings.HasPrefix(sw.Header().Get("Content-Type"), "text/event-stream")
 				if rec.Status == 0 {
 					rec.Status = http.StatusOK
 				}

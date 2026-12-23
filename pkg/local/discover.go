@@ -133,7 +133,7 @@ func isDir(dir string, e os.DirEntry) bool {
 	return err == nil && info.IsDir()
 }
 
-// folderSignature reports false for folders without a model config.
+// folderSignature reports false for folders without a model marker.
 func folderSignature(dir string) (signature, bool) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
@@ -157,7 +157,7 @@ func folderSignature(dir string) (signature, bool) {
 
 	diffusers := false
 	for _, e := range entries {
-		if e.Name() == "config.json" || e.Name() == "params.json" {
+		if slices.Contains(modelMarkers, e.Name()) {
 			config = true
 		}
 		if e.Name() == "model_index.json" {
@@ -178,7 +178,7 @@ func folderSignature(dir string) (signature, bool) {
 		}
 	}
 
-	return sig, config || diffusers
+	return sig, config
 }
 
 // AutoID is the provider ID of a model served from the models directory
@@ -187,8 +187,8 @@ func AutoID(name string) string {
 	return "auto-" + name
 }
 
-// DefaultLocal uses original weights for image generation. Language models
-// use 4-bit weights, FP32 KV cache and five minutes of idle time.
+// DefaultLocal uses original weights for image and speech models. Language
+// models use 4-bit weights and an FP32 KV cache.
 func DefaultLocal(f Found) settings.Local {
 	l := settings.Local{
 		Model:        f.SuggestedModel,
@@ -197,8 +197,10 @@ func DefaultLocal(f Found) settings.Local {
 		Backend:      settings.DefaultBackend(),
 	}
 	if !f.ImageGeneration {
-		l.Bits, l.KVBits = 4, 32
 		l.IdleTimeout = DefaultIdleTimeout
+		if !f.SpeechGeneration && !f.Transcription {
+			l.Bits, l.KVBits = 4, 32
+		}
 	}
 	return l
 }

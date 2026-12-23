@@ -117,6 +117,10 @@ export interface Inspection {
   architecture?: string;
   vision?: boolean;
   image_generation?: boolean;
+  speech_generation?: boolean;
+  transcription?: boolean;
+  sample_rate?: number;
+  watermark?: boolean;
   suggested_model: string;
   assistant?: string;
   predictor: boolean;
@@ -162,14 +166,7 @@ export interface Info {
   memory: { total: number; budget: number };
 }
 
-async function request<T>(method: string, path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
-  const res = await fetch(path, {
-    method,
-    signal,
-    headers: body === undefined ? undefined : { 'Content-Type': 'application/json' },
-    body: body === undefined ? undefined : JSON.stringify(body),
-  });
-
+async function checked(res: Response) {
   if (!res.ok) {
     let message = `${res.status} ${res.statusText}`;
     try {
@@ -180,6 +177,16 @@ async function request<T>(method: string, path: string, body?: unknown, signal?:
     }
     throw new Error(message);
   }
+  return res;
+}
+
+async function request<T>(method: string, path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
+  const res = await checked(await fetch(path, {
+    method,
+    signal,
+    headers: body === undefined ? undefined : { 'Content-Type': 'application/json' },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  }));
 
   if (res.status === 202 || res.status === 204) {
     return undefined as T;
@@ -205,6 +212,32 @@ export const api = {
   removeDownload: (id: string) =>
     request<DownloadModel[]>('DELETE', `/api/local/downloads/${encodeURIComponent(id)}/files`),
   unload: (model: string) => request<void>('POST', `/api/local/models/${encodeURIComponent(model)}/unload`),
+
+  synthesize: async (model: string, input: string, voice: string | undefined, signal: AbortSignal) => {
+    const res = await checked(await fetch('/api/gateway/v1/audio/speech', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ model, input, voice, response_format: 'wav' }),
+      signal,
+    }));
+    const audio = await res.blob();
+    const header = await audio.slice(0, 12).text();
+    if (audio.size <= 44 || !header.startsWith('RIFF') || !header.endsWith('WAVE')) {
+      throw new Error('The model returned no playable WAV audio.');
+    }
+    return audio.slice(0, audio.size, 'audio/wav');
+  },
+
+  transcribe: async (model: string, wav: Blob, signal: AbortSignal) => {
+    const body = new FormData();
+    body.set('model', model);
+    body.set('file', wav, 'recording.wav');
+    const res = await checked(await fetch('/api/gateway/v1/audio/transcriptions', { method: 'POST', body, signal }));
+    const result = await res.json() as { text?: string };
+    const text = result.text?.trim();
+    if (!text) throw new Error('No speech detected. Try a clearer recording.');
+    return text;
+  },
 
   generateImage: async (model: string, prompt: string, aspect: string, resolution: string | undefined, signal: AbortSignal) => {
     // Wingman's URL response is an inline data URL. It keeps the actual

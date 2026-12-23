@@ -41,6 +41,9 @@ func main() {
 		MinWidth:  640,
 		MinHeight: 420,
 
+		// Capture starts only when the user presses the microphone in Chat.
+		Microphone: true,
+
 		// Start in the menu bar; the popover, or opening the app again,
 		// shows the window.
 		Hidden: true,

@@ -37,9 +37,20 @@ func TestKnownSnapshots(t *testing.T) {
 			if !files["tokenizer.json"] || !files["chat_template.jinja"] {
 				t.Error("Qwen4 compatibility tokenizer not flattened")
 			}
+		case s.id() == "chatterbox-turbo":
+			const perth = "perth_net_250000.pth.tar"
+			if !files["t3_turbo_v1.safetensors"] || !files["conds.pt"] || !files[perth] ||
+				s.fileURL("test", perth) != "https://raw.githubusercontent.com/resemble-ai/Perth/ff1c8ac55a976971245cdd53c18d6131ca00d993/src/perth/perth_net/pretrained/implicit/"+perth ||
+				s.fileURL("test", "conds.pt") != "test/ResembleAI/chatterbox-turbo/resolve/"+s.revision+"/conds.pt" {
+				t.Error("missing Chatterbox weights, built-in voice or pinned Perth checkpoint")
+			}
+		case s.id() == "whisper-large-v3-turbo":
+			if !files["model.safetensors"] || !files["tokenizer.json"] || !files["generation_config.json"] {
+				t.Error("missing Whisper weights or configuration")
+			}
 		}
 	}
-	if len(known) != 9 {
+	if len(known) != 11 || !known["chatterbox-turbo"] || !known["whisper-large-v3-turbo"] {
 		t.Fatalf("known snapshots: %v", known)
 	}
 	if !errors.Is(m.Start("../other"), ErrUnknown) {

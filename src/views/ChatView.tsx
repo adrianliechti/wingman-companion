@@ -1,10 +1,12 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { Activity, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { chat } from '@tanstack/ai';
 import { openaiCompatibleText } from '@tanstack/ai-openai/compatible';
 import { stream, useChat, type UIMessage } from '@tanstack/ai-react';
-import { Boxes, ChevronRight, Download, ImagePlus, MessageSquare, SquarePen } from 'lucide-react';
+import { AudioLines, Boxes, ChevronRight, Download, ImagePlus, MessageSquare, SquarePen } from 'lucide-react';
 import { api, type GatewayModel, type View } from '../api';
 import { ChatComposer } from '../components/ChatComposer';
+import { ReadAloud, SpeechSettings, useSpeechModels, useSpeechOutput, type SpeechOutput } from '../components/Speech';
+import { SpeechTool } from '../components/SpeechTool';
 import { IconButton, Select, Spinner } from '../components/ui';
 import { useImageGeneration } from '../imageGeneration';
 import { useLive, useViewCommand } from '../live';
@@ -13,6 +15,11 @@ import { useLive, useViewCommand } from '../live';
 const baseURL = new URL('/api/gateway/v1', location.href).href;
 
 const modelKey = 'wingman.chat.model';
+const toolTitles: Record<string, string> = {
+  renderer: 'Generate images',
+  synthesizer: 'Generate speech',
+  transcriber: 'Transcribe audio',
+};
 
 function showSettings(view: View) {
   api.showWindow(view).catch((err) => console.error('Could not open Settings', err));
@@ -29,12 +36,21 @@ export function ChatWindow() {
     return [
       ...all.filter((m) => m.type === 'completer'),
       ...all.filter((m) => m.type === 'renderer' && (m.kind === 'local' || /image|dall-e|nano-banana|flux/i.test(m.id))),
+      ...all.filter((m) => m.type === 'synthesizer' || m.type === 'transcriber'),
     ];
   }, [live.status?.models]);
 
   const [picked, setPicked] = useState(() => localStorage.getItem(modelKey) ?? '');
   const model = models.find((m) => m.id === picked) ?? models[0];
   const generating = model?.type === 'renderer';
+  const audioTool = model?.type === 'synthesizer' || model?.type === 'transcriber';
+  const speech = useSpeechModels(models);
+  const [showSpeech, setShowSpeech] = useState(false);
+  const [speechText, setSpeechText] = useState('');
+  const [speechDraft, setSpeechDraft] = useState(0);
+  const [dictating, setDictating] = useState(false);
+  const readAloud = useSpeechOutput(model?.type === 'completer' && !dictating ? speech.synthesizer : undefined, speech.voice);
+  useLayoutEffect(() => readAloud.stop, [model?.id, readAloud.stop]);
 
   // The connection reads the model when a message is sent, so switching
   // models keeps the conversation.
@@ -81,25 +97,36 @@ export function ChatWindow() {
   return (
     <div className="flex h-full flex-col">
       <header className="app-toolbar window-controls-start window-controls-end">
-        <h1 className="app-toolbar-title">{generating ? 'Generate images' : 'Chat'}</h1>
+        <h1 className="app-toolbar-title">{toolTitles[model?.type] ?? 'Chat'}</h1>
         {model && (
           <Select
             label="Model"
             className="w-auto max-w-72 truncate"
             value={model.id}
-            disabled={isLoading}
+            disabled={!audioTool && isLoading}
             options={models.map((m) => ({
               value: m.id,
               label: m.vision ? `${m.id} · Vision` : m.id,
-              group: m.type === 'renderer' ? `Generate images · ${m.provider}` : m.provider,
+              group: toolTitles[m.type] ? `${toolTitles[m.type]} · ${m.provider}` : m.provider,
             }))}
             onChange={select}
           />
         )}
+        {!audioTool && (speech.transcriber || (!generating && speech.synthesizer)) && (
+          <IconButton label="Speech settings" aria-haspopup="dialog" onClick={() => setShowSpeech(true)}>
+            <AudioLines />
+          </IconButton>
+        )}
         <IconButton
-          label="New chat"
-          disabled={messages.length === 0}
+          label={audioTool ? 'Clear speech workspace' : 'New chat'}
+          disabled={!audioTool && messages.length === 0}
           onClick={() => {
+            if (audioTool) {
+              setSpeechDraft((n) => n + 1);
+              setSpeechText('');
+              return;
+            }
+            readAloud.stop();
             stop();
             clear();
             setDraft((n) => n + 1);
@@ -108,31 +135,41 @@ export function ChatWindow() {
           <SquarePen />
         </IconButton>
       </header>
+      {showSpeech && <SpeechSettings speech={speech} onClose={() => setShowSpeech(false)} />}
 
       {!model ? (
         <NoModels loading={!live.status} />
       ) : (
         <>
-          <Messages messages={messages} loading={isLoading} error={error} model={model} />
-          <ChatComposer
-            key={draft}
-            model={model}
-            loading={isLoading}
-            hasImages={messages.some((m) => m.role === 'user' && m.parts.some((p) => p.type === 'image'))}
-            onSend={(text, attachments, aspect, resolution) => {
-              if (generating) {
-                return images.generate(model.id, text, aspect, resolution);
-              }
-              if (!attachments.length) return conversation.sendMessage(text);
-              return conversation.sendMessage({
-                content: [
-                  ...attachments.map((url) => ({ type: 'image' as const, source: { type: 'url' as const, value: url } })),
-                  ...(text ? [{ type: 'text' as const, content: text }] : []),
-                ],
-              });
-            }}
-            onStop={stop}
-          />
+          {audioTool && (
+            <SpeechTool key={speechDraft} model={model} preferences={speech} text={speechText} setText={setSpeechText} />
+          )}
+          {/* Preserve the conversation and its draft while using a standalone speech model. */}
+          <Activity mode={audioTool ? 'hidden' : 'visible'}>
+            <Messages messages={messages} loading={isLoading} error={error} model={model} speech={readAloud} />
+            <ChatComposer
+              key={draft}
+              model={model}
+              transcriber={speech.transcriber}
+              onAudioInput={setDictating}
+              loading={isLoading}
+              hasImages={messages.some((m) => m.role === 'user' && m.parts.some((p) => p.type === 'image'))}
+              onSend={(text, attachments, aspect, resolution) => {
+                readAloud.stop();
+                if (generating) {
+                  return images.generate(model.id, text, aspect, resolution);
+                }
+                if (!attachments.length) return conversation.sendMessage(text);
+                return conversation.sendMessage({
+                  content: [
+                    ...attachments.map((url) => ({ type: 'image' as const, source: { type: 'url' as const, value: url } })),
+                    ...(text ? [{ type: 'text' as const, content: text }] : []),
+                  ],
+                });
+              }}
+              onStop={stop}
+            />
+          </Activity>
         </>
       )}
     </div>
@@ -144,11 +181,13 @@ function Messages({
   loading,
   error,
   model,
+  speech,
 }: {
   messages: ReadonlyArray<UIMessage>;
   loading: boolean;
   error?: Error;
   model: GatewayModel;
+  speech: SpeechOutput;
 }) {
   const generating = model.type === 'renderer';
   const end = useRef<HTMLDivElement>(null);
@@ -184,6 +223,7 @@ function Messages({
           <Message
             key={m.id}
             message={m}
+            speech={loading && m === last ? undefined : speech}
             onImageLoad={m === last ? () => end.current?.scrollIntoView({ block: 'end' }) : undefined}
           />
         ))}
@@ -199,9 +239,9 @@ function Messages({
   );
 }
 
-function Message({ message, onImageLoad }: { message: UIMessage; onImageLoad?: () => void }) {
+function Message({ message, speech, onImageLoad }: { message: UIMessage; speech?: SpeechOutput; onImageLoad?: () => void }) {
+  const text = message.parts.map((p) => (p.type === 'text' ? p.content : '')).join('');
   if (message.role === 'user') {
-    const text = message.parts.map((p) => (p.type === 'text' ? p.content : '')).join('');
     const images = message.parts.filter((p) => p.type === 'image');
     return (
       <div className="flex justify-end">
@@ -269,6 +309,7 @@ function Message({ message, onImageLoad }: { message: UIMessage; onImageLoad?: (
         }
         return null;
       })}
+      {message.role === 'assistant' && speech && <ReadAloud speech={speech} id={message.id} text={text.trim()} />}
     </div>
   );
 }

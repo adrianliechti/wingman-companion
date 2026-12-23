@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"unicode"
 
@@ -15,11 +16,15 @@ import (
 type Inspection struct {
 	Path string `json:"path"`
 
-	Supported       bool   `json:"supported"`
-	Reason          string `json:"reason,omitempty"`
-	Architecture    string `json:"architecture,omitempty"`
-	Vision          bool   `json:"vision,omitempty"`
-	ImageGeneration bool   `json:"image_generation,omitempty"`
+	Supported        bool   `json:"supported"`
+	Reason           string `json:"reason,omitempty"`
+	Architecture     string `json:"architecture,omitempty"`
+	Vision           bool   `json:"vision,omitempty"`
+	ImageGeneration  bool   `json:"image_generation,omitempty"`
+	SpeechGeneration bool   `json:"speech_generation,omitempty"`
+	Transcription    bool   `json:"transcription,omitempty"`
+	SampleRate       int    `json:"sample_rate,omitempty"`
+	Watermark        bool   `json:"watermark,omitempty"`
 
 	// SuggestedModel is a model ID derived from the folder name.
 	SuggestedModel string `json:"suggested_model"`
@@ -47,6 +52,24 @@ type Inspection struct {
 	PredictorBytes int64 `json:"predictor_bytes,omitempty"`
 }
 
+// Chatterbox has no top-level config. The engine recognizes its T3 weights.
+var modelMarkers = []string{"config.json", "params.json", "model_index.json", "t3_turbo_v1.safetensors"}
+
+// IncompleteSpeech identifies a saved speech model even if a partial copy
+// no longer reports its capabilities. Other configured folders retain their
+// existing load-on-demand behavior.
+func (i *Inspection) IncompleteSpeech(architecture string) bool {
+	if i != nil {
+		if i.Supported {
+			return false
+		}
+		if i.Architecture != "" {
+			architecture = i.Architecture
+		}
+	}
+	return architecture == "chatterbox_turbo" || architecture == "whisper"
+}
+
 // Inspect reads a checkpoint's headers without loading weights.
 func Inspect(dir string) (*Inspection, error) {
 	dir = filepath.Clean(strings.TrimSpace(dir))
@@ -59,7 +82,7 @@ func Inspect(dir string) (*Inspection, error) {
 		return nil, errors.New("expected a folder")
 	}
 
-	if !exists(filepath.Join(dir, "config.json")) && !exists(filepath.Join(dir, "params.json")) && !exists(filepath.Join(dir, "model_index.json")) {
+	if !slices.ContainsFunc(modelMarkers, func(name string) bool { return exists(filepath.Join(dir, name)) }) {
 		return nil, errors.New("no model configuration found: choose a Hugging Face model folder")
 	}
 
@@ -69,27 +92,34 @@ func Inspect(dir string) (*Inspection, error) {
 	}
 
 	i := &Inspection{
-		Path:            dir,
-		Supported:       report.Supported,
-		Reason:          report.Reason,
-		Architecture:    report.Architecture,
-		Vision:          report.Image,
-		ImageGeneration: report.ImageGeneration,
-		SuggestedModel:  SuggestModelID(filepath.Base(dir)),
-		ContextLimit:    report.ContextLimit,
-		WeightBytes: map[int]int64{
-			// Source precision keeps an on-disk embedding table out of memory.
-			0: report.SourceBytes - report.DiskEmbeddingBytes,
-			4: report.WeightBytes4,
-			8: report.WeightBytes8,
-		},
-		Contexts: contextSizes(report.ContextLimit, map[int]int64{
-			32: report.KVBytesAt4096,
-			8:  report.KVBytesAt4096Int8,
-			4:  report.KVBytesAt4096Int4,
-		}, report.KVBytesPerToken, windowedShare(dir)),
+		Path:             dir,
+		Supported:        report.Supported,
+		Reason:           report.Reason,
+		Architecture:     report.Architecture,
+		Vision:           report.Image,
+		ImageGeneration:  report.ImageGeneration,
+		SpeechGeneration: report.SpeechGeneration,
+		Transcription:    report.Transcription,
+		SampleRate:       report.SampleRate,
+		Watermark:        report.Watermark,
+		SuggestedModel:   SuggestModelID(filepath.Base(dir)),
+		ContextLimit:     report.ContextLimit,
+		Contexts:         []ContextSize{},
 	}
 
+	if i.SpeechGeneration || i.Transcription {
+		// Both speech engines have a fixed context and require source weights.
+		i.Bits = []int{0}
+		i.WeightBytes = map[int]int64{0: report.SourceBytes}
+		return i, nil
+	}
+
+	i.WeightBytes = map[int]int64{
+		// Source precision keeps an on-disk embedding table out of memory.
+		0: report.SourceBytes - report.DiskEmbeddingBytes,
+		4: report.WeightBytes4,
+		8: report.WeightBytes8,
+	}
 	if report.ImageGeneration {
 		// The GPU packs the BF16 diffusion matrices. Approximate their
 		// footprint with one extra bit per weight for scales and offsets.
@@ -99,10 +129,14 @@ func Inspect(dir string) (*Inspection, error) {
 			i.WeightBytes[bits] = report.SourceBytes - diffusion + diffusion*int64(bits+1)/16
 		}
 		i.Bits = []int{0, 8, 4}
-		i.Contexts = []ContextSize{}
 		return i, nil
 	}
 
+	i.Contexts = contextSizes(report.ContextLimit, map[int]int64{
+		32: report.KVBytesAt4096,
+		8:  report.KVBytesAt4096Int8,
+		4:  report.KVBytesAt4096Int4,
+	}, report.KVBytesPerToken, windowedShare(dir))
 	switch report.Architecture {
 	case "qwen4_moe":
 		i.Predictor = true

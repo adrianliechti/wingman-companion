@@ -48,12 +48,20 @@ func (m *Manager) stage(ctx context.Context, s snapshot, stage string) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		target := m.baseURL + "/" + s.repo + "/resolve/" + s.revision + "/" + f.path
-		if err := m.fetch(ctx, root, f, target); err != nil {
+		if err := m.fetch(ctx, root, f, s.fileURL(m.baseURL, f.path)); err != nil {
 			return fmt.Errorf("%s: %w", f.path, err)
 		}
 	}
 	return nil
+}
+
+func (s snapshot) fileURL(baseURL, name string) string {
+	// Chatterbox ships its Perth watermark separately from the HF snapshot.
+	// Pin the same revision as wingman-engine and verify it like every shard.
+	if s.repo == "ResembleAI/chatterbox-turbo" && name == "perth_net_250000.pth.tar" {
+		return "https://raw.githubusercontent.com/resemble-ai/Perth/ff1c8ac55a976971245cdd53c18d6131ca00d993/src/perth/perth_net/pretrained/implicit/" + name
+	}
+	return baseURL + "/" + s.repo + "/resolve/" + s.revision + "/" + name
 }
 
 func (m *Manager) fetch(ctx context.Context, root *os.Root, f file, target string) (err error) {
@@ -128,7 +136,7 @@ func (m *Manager) transfer(ctx context.Context, target string, out *os.File, dig
 			digest.Reset()
 		}
 	default:
-		return fmt.Errorf("Hugging Face returned %s", resp.Status)
+		return fmt.Errorf("%s returned %s", req.URL.Hostname(), resp.Status)
 	}
 	n, err := io.Copy(io.MultiWriter(out, digest), io.LimitReader(resp.Body, size-offset))
 	if err != nil {

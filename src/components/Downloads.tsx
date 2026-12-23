@@ -4,11 +4,16 @@ import { api, type DownloadModel } from '../api';
 import { formatBytes } from '../format';
 import { Dialog, ErrorText, IconButton, Spinner } from './ui';
 
-const sections = ['Chat and vision', 'Image generation', 'Muse assistants'];
+const sections = ['Chat and vision', 'Image generation', 'Speech', 'Muse assistants'];
+const speech: Record<string, string> = {
+  'chatterbox-turbo': 'Text to speech',
+  'whisper-large-v3-turbo': 'Speech to text',
+};
 
 function section(id: string) {
-  if (id.endsWith('-assistant')) return sections[2];
-  return id.startsWith('Qwen-Image-') ? sections[1] : sections[0];
+  if (id.endsWith('-assistant')) return 'Muse assistants';
+  if (speech[id]) return 'Speech';
+  return id.startsWith('Qwen-Image-') ? 'Image generation' : 'Chat and vision';
 }
 
 function percent(model: DownloadModel) {
@@ -82,7 +87,7 @@ export function DownloadList({ folder, downloads }: { folder: string; downloads:
   return (
     <div className="flex flex-col gap-2">
       <p className="hint">
-        Downloads from Hugging Face continue in the background.
+        Model downloads continue in the background.
         <span className="selectable block truncate font-mono" title={folder}>{folder}</span>
       </p>
       <ErrorText>{error}</ErrorText>
@@ -106,7 +111,10 @@ export function DownloadList({ folder, downloads }: { folder: string; downloads:
                 return (
                   <div className="flex flex-col gap-1 pr-1.5 pl-3 py-0.5" key={m.id}>
                     <div className="flex items-center gap-2">
-                      <span className="min-w-0 flex-1 truncate font-medium" title={m.repo}>{m.id}</span>
+                      <span className="min-w-0 flex-1 truncate font-medium" title={m.repo}>
+                        {m.id}
+                        {speech[m.id] && <span className="hint font-normal"> · {speech[m.id]}</span>}
+                      </span>
                       <span className="tabular text-xs text-fg-dim">
                         {partial && `${formatBytes(m.bytes)} of `}{formatBytes(m.size)}
                         {running && (percent(m) === 100 ? ' · Verifying…' : ` · ${percent(m)}%`)}

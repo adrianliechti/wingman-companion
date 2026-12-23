@@ -5,8 +5,9 @@ OpenAI, Anthropic and Gemini compatible API, like Ollama or LM Studio.
 
 - **Local models** run in-process on [wingman-engine](../wingman-engine).
   Wingman lists the models in `/v1/models` and loads them on demand.
-- **Chat** opens in a new window from the menu bar. Ask questions about
-  images with a vision model or generate images from a text prompt. Use
+- **Chat** opens in a new window from the menu bar. Dictate a message,
+  listen to a reply, transcribe a recording or generate speech. You can
+  also ask about images with a vision model or generate images. Use
   **Settings…** (⌘, on macOS) to open or focus the shared settings window
   while keeping your chats open.
 - **Cloud providers** (OpenAI, Anthropic, Gemini) connect with an API key.
@@ -32,7 +33,7 @@ The window is a [go-shell](../go-shell) web view; the API is
 The package name is `wingman-companion`. Both installers add an app named
 **Wingman**.
 
-On an Apple silicon Mac running macOS 14 or later, install the Homebrew cask.
+On an Apple silicon Mac running macOS 26 Tahoe or later, install the Homebrew cask.
 
 ```sh
 brew install --cask adrianliechti/tap/wingman-companion
@@ -57,7 +58,7 @@ scoop install adrianliechti/wingman-companion
 ```sh
 task run      # build the UI and Wingman.app, then start it (logs in this terminal)
 task install  # install to /Applications (Windows: Start Menu) and start it
-task test     # Go tests (race detector) and UI type check
+task test     # Go race tests, UI tests and type check
 ```
 
 Clients on this computer can use `http://127.0.0.1:4242/v1` without an API key.
@@ -83,9 +84,59 @@ and select a transcription model before sending audio.
 {"type":"session.update","session":{"type":"transcription","audio":{"input":{"transcription":{"model":"gpt-realtime-whisper"}}}}}
 ```
 
-Voice models are available to API clients. The Chat window lists chat and
-image models. **General** shows each WebSocket session as one request with
-token counts when the provider reports them.
+**General** shows each WebSocket session as one request with token counts
+when the provider reports them. Chat uses the file and speech endpoints below.
+
+## Speech in Chat
+
+In **Models**, click **+** beside **Local models** and find **Speech**.
+Install **Whisper large-v3-turbo** to transcribe recordings, **Chatterbox
+Turbo** to read English text aloud, or both. You can also connect an OpenAI
+or Gemini account with speech models.
+
+Open **Chat…** from the menu bar. **Speech settings** lets you choose a
+transcription model, a read-aloud model and a cloud voice. Each choice
+defaults to a local model when available. With a cloud model, transcribing
+sends the recording to the named provider and reading aloud sends the
+selected reply.
+
+- Click the microphone to dictate, then **Stop and transcribe**. You can
+  also attach, paste or drop an audio file in the composer and click
+  **Transcribe**. Edit the resulting text before sending it. The conversation
+  receives the text only. Press Escape to discard a recording. After ten
+  minutes, recording stops and waits for you to transcribe or discard it.
+- Click **Read aloud** below a completed reply to listen, pause or save a WAV.
+- Choose **Transcribe audio** or **Generate speech** in the model picker to
+  work without a chat model. The two tools share editable text, so you can
+  correct a transcript and read it back. Save a transcript as a text file.
+  Switching back to chat restores your conversation and draft.
+
+### Speech API
+
+Generate a 24 kHz WAV with the built-in voice, then transcribe it with
+automatic language detection.
+
+```sh
+curl -f http://127.0.0.1:4242/v1/audio/speech \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"chatterbox-turbo","input":"The train to Paris leaves at nine.","response_format":"wav"}' \
+  -o speech.wav
+
+curl -f http://127.0.0.1:4242/v1/audio/transcriptions \
+  -F model=whisper-large-v3-turbo -F file=@speech.wav -F response_format=verbose_json
+```
+
+Each audio request is limited to 25 MiB including form fields. Chat converts
+recordings to mono 16 kHz WAV using the web view's audio decoder. For direct
+local API calls, WAV input and WAV or PCM output work out of the box. An
+optional `ffmpeg` on Wingman's `PATH` adds compressed audio input and MP3,
+AAC, Opus and FLAC output. For subtitles, request `srt` or `vtt` from Whisper.
+
+The Chatterbox download includes the separate Perth audio watermark weights.
+If you link an existing checkpoint, its model dialog shows whether the
+watermark is available. For a custom voice, the local API accepts a
+`data:audio/wav;base64,…` reference longer than five seconds and up to a
+minute in the `voice` field. Use a recording you have permission to use.
 
 ## Images in Chat
 
@@ -185,11 +236,13 @@ length up to the model's limit can be chosen by hand.
 
 ### Loading and unloading
 
-- A language model loads on its first request. Concurrent requests wait for the same load.
+- A language or speech model loads on its first request. Concurrent requests
+  wait for the same load. Speech models use their original weights and fixed
+  context, with device and idle timeout configurable in **Models**.
 - After its idle timeout (default 5 minutes) without requests it is unloaded and
   the memory is returned to the OS. **General** lists the models in memory with
   their countdown and can unload one early.
-- Language and image models share the **Maximum memory** budget in
+- Language, image and speech models share the **Maximum memory** budget in
   **General** → **Local settings**.
   Wingman keeps as many models loaded as their estimates allow. It unloads
   the least recently used idle models to make room, waiting for busy models
@@ -252,8 +305,9 @@ and cloud accounts. To restore one, remove that field and restart Wingman.
 | `src/` | React UI (Vite, Tailwind) |
 
 The sibling checkouts `../wingman`, `../wingman-engine` and `../go-shell` are used
-through `replace` directives in `go.mod`. Chat windows use go-shell's
-`WindowOptions.Auxiliary` (commit `d8fb664` or later).
+through `replace` directives in `go.mod`. Use a wingman-engine checkout with
+Chatterbox and Whisper support and a go-shell checkout with microphone access
+and auxiliary windows. UI tests use Node.js with built-in TypeScript support.
 
 ### UI development
 

@@ -61,6 +61,10 @@ type handler struct {
 // Route an omitted model through the same instrumented provider as an
 // explicit one. Wingman stores a separate reference to the original default.
 func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Path == "/v1/audio/transcriptions" || r.URL.Path == "/v1/audio/speech" {
+		// Bound uploads and inline voice references before the provider reads them.
+		r.Body = http.MaxBytesReader(w, r.Body, 25<<20)
+	}
 	if h.defaultRealtime != "" && r.URL.Path == "/v1/realtime" {
 		q := r.URL.Query()
 		if q.Get("model") == "" && q.Get("intent") != "transcription" {
@@ -157,14 +161,22 @@ func (g *Gateway) ApplyWithDiscovered(s settings.Settings, found []local.Found) 
 			} else {
 				report, _ = local.Inspect(l.Path)
 			}
+			// A saved override can outlive its checkpoint. An incomplete
+			// speech model has no capabilities and must not become a chat model.
+			if report.IncompleteSpeech(l.Architecture) {
+				continue
+			}
 			context, memory := report.Estimate(l, budget)
 			locals = append(locals, local.Config{
-				Model:           l.Model,
-				Path:            l.Path,
-				LinkTarget:      linkTarget,
-				MemoryBytes:     memory,
-				Vision:          report != nil && report.Vision,
-				ImageGeneration: report != nil && report.ImageGeneration,
+				Model:            l.Model,
+				Path:             l.Path,
+				LinkTarget:       linkTarget,
+				MemoryBytes:      memory,
+				Vision:           report != nil && report.Vision,
+				ImageGeneration:  report != nil && report.ImageGeneration,
+				SpeechGeneration: report != nil && report.SpeechGeneration,
+				Transcription:    report != nil && report.Transcription,
+				Watermark:        report != nil && report.Watermark,
 				Options: engine.Options{
 					Backend:    l.Backend,
 					Bits:       l.Bits,
@@ -195,8 +207,17 @@ func (g *Gateway) ApplyWithDiscovered(s settings.Settings, found []local.Found) 
 				if r, err := cfg.Renderer(id); err == nil {
 					cfg.RegisterRenderer(id, g.hub.Renderer(id, p.Label(), r))
 				}
-			case config.ModelTypeRealtime, config.ModelTypeTranscriber:
+			case config.ModelTypeSynthesizer:
+				if synth, err := cfg.Synthesizer(id); err == nil {
+					cfg.RegisterSynthesizer(id, g.hub.Synthesizer(id, p.Label(), synth))
+				}
+			case config.ModelTypeTranscriber:
+				if tr, err := cfg.Transcriber(id); err == nil {
+					cfg.RegisterTranscriber(id, g.hub.Transcriber(id, p.Label(), tr))
+				}
 				// OpenAI also registers file transcription models for realtime.
+				fallthrough
+			case config.ModelTypeRealtime:
 				if rt, err := cfg.Realtime(id); err == nil {
 					if rt == defaultRealtime {
 						defaultRealtimeID = id
@@ -217,10 +238,17 @@ func (g *Gateway) ApplyWithDiscovered(s settings.Settings, found []local.Found) 
 			continue
 		}
 		t := config.ModelTypeCompleter
-		if l.ImageGeneration {
+		switch {
+		case l.ImageGeneration:
 			t = config.ModelTypeRenderer
 			cfg.RegisterRenderer(l.Model, g.hub.Renderer(l.Model, "Local", m))
-		} else {
+		case l.SpeechGeneration:
+			t = config.ModelTypeSynthesizer
+			cfg.RegisterSynthesizer(l.Model, g.hub.Synthesizer(l.Model, "Local", m))
+		case l.Transcription:
+			t = config.ModelTypeTranscriber
+			cfg.RegisterTranscriber(l.Model, g.hub.Transcriber(l.Model, "Local", m))
+		default:
 			cfg.RegisterCompleter(l.Model, g.hub.Completer(l.Model, "Local", m))
 		}
 		models = append(models, Model{ID: l.Model, Type: string(t), Provider: "Local", Kind: "local", Vision: l.Vision})

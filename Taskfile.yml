@@ -26,7 +26,7 @@ tasks:
     desc: Build the desktop app for this platform (Wingman.app / Wingman.exe) from app/appicon.png
     deps: [build:ui]
     cmds:
-      - go tool appbundle -name Wingman -id com.adrianliechti.wingman -description "Wingman - Local and cloud models behind one API" -company "Adrian Liechti" -copyright "© Adrian Liechti" -package ./app
+      - go tool appbundle -name Wingman -id com.adrianliechti.wingman -description "Wingman - Local and cloud models behind one API" -company "Adrian Liechti" -copyright "© Adrian Liechti" -minos 26.0 -microphone "Record speech in Chat to transcribe it with your selected model." -package ./app
 
   run:
     desc: Build and start the desktop app with web inspection enabled (logs stay in this terminal)
@@ -51,10 +51,11 @@ tasks:
       - npm run dev
 
   test:
-    desc: Run the Go tests and type-check the UI
+    desc: Run Go and UI tests and type-check the UI
     deps: [build:ui]
     cmds:
       - go test -race ./...
+      - npm test
       - npx tsc -b
 
   release:snapshot:

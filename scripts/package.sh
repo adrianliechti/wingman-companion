@@ -57,6 +57,10 @@ case "$file" in
       echo "Wingman.app version does not match $file" >&2
       exit 1
     fi
+    if [[ $(plutil -extract LSMinimumSystemVersion raw "$contents/Info.plist") != 26.0 ]]; then
+      echo "Wingman.app deployment target does not match the Tahoe cask" >&2
+      exit 1
+    fi
     cat > "$dist/$manifest" <<EOF
 cask "$name" do
   version "$version"
@@ -73,7 +77,7 @@ cask "$name" do
   end
 
   depends_on arch: :arm64
-  depends_on macos: :sonoma
+  depends_on macos: :tahoe
 
   app "Wingman.app"
 
