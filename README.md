@@ -3,7 +3,7 @@
 A desktop app that serves local models and cloud providers behind one
 OpenAI, Anthropic and Gemini compatible API, like Ollama or LM Studio.
 
-- **Local models** run in-process on [wingman-engine](../wingman-engine).
+- **Local models** run in-process on [wingman-engine](https://github.com/adrianliechti/wingman-engine).
   Wingman lists the models in `/v1/models` and loads them on demand.
 - **Chat** opens in a new window from the menu bar. Dictate a message,
   listen to a reply, transcribe a recording or generate speech. You can
@@ -25,8 +25,8 @@ OpenAI, Anthropic and Gemini compatible API, like Ollama or LM Studio.
   loaded models and latest requests. **Settings…** opens **General**.
   Switch to **Models** to manage local models and cloud providers.
 
-The window is a [go-shell](../go-shell) web view; the API is
-[Wingman](../wingman)'s server, configured from the app's settings.
+[go-shell](https://github.com/adrianliechti/go-shell) provides the web view.
+The app's settings configure the [Wingman](https://github.com/adrianliechti/wingman) API server.
 
 ## Install
 
@@ -54,6 +54,11 @@ scoop install adrianliechti/wingman-companion
 ```
 
 ### Build from source
+
+Install Go 1.27.5 or later, Node.js with built-in TypeScript support and
+[Task](https://taskfile.dev/). On macOS, install the Xcode command line tools.
+Go downloads Wingman, the engine, its server module and go-shell at the
+versions pinned in [go.mod](go.mod). Only this repository needs to be cloned.
 
 ```sh
 task run      # build the UI and Wingman.app, then start it (logs in this terminal)
@@ -304,11 +309,6 @@ and cloud accounts. To restore one, remove that field and restart Wingman.
 | `pkg/server` | the UI's API (`/api/...`, server-sent events) |
 | `src/` | React UI (Vite, Tailwind) |
 
-The sibling checkouts `../wingman`, `../wingman-engine` and `../go-shell` are used
-through `replace` directives in `go.mod`. Use a wingman-engine checkout with
-Chatterbox and Whisper support and a go-shell checkout with microphone access
-and auxiliary windows. UI tests use Node.js with built-in TypeScript support.
-
 ### UI development
 
 ```sh
@@ -319,8 +319,8 @@ task run:client   # Vite on http://localhost:5173, proxying /api
 ### Desktop releases
 
 Run [GoReleaser](https://goreleaser.com/) v2 on an Apple silicon Mac with
-the sibling checkouts above, Go, Node.js, Task and the Xcode command line
-tools. The build embeds the UI, packages `Wingman.app` for macOS arm64
+the [source build tools](#build-from-source). The build embeds the UI,
+packages `Wingman.app` for macOS arm64
 and cross-compiles `Wingman.exe` for Windows x64.
 
 ```sh
