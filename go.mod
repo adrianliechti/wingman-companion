@@ -6,7 +6,7 @@ require (
 	github.com/adrianliechti/go-shell v0.1.13-0.20261223115403-581dfe6bba52
 	github.com/adrianliechti/wingman v0.0.0-20261223075955-732f3016febb
 	github.com/adrianliechti/wingman-engine v0.0.0-20261224135234-1eb60556385f
-	github.com/adrianliechti/wingman-engine/server v0.0.0-20261224135234-1eb60556385f
+	github.com/adrianliechti/wingman-engine/server v0.0.0-20261224165048-812624954e39
 	github.com/gorilla/websocket v1.5.4-0.20250319132907-e064f32e3674
 	golang.org/x/sys v0.51.0
 )
@@ -129,13 +129,6 @@ require (
 	google.golang.org/genproto/googleapis/rpc v0.0.0-20261221170044-6871568f69e5 // indirect
 	google.golang.org/grpc v1.86.0 // indirect
 	google.golang.org/protobuf v1.36.12 // indirect
-)
-
-// wingman-engine/server requires two unpublished v0.0.0
-// placeholders, which would take precedence over the pseudo-versions above.
-exclude (
-	github.com/adrianliechti/wingman v0.0.0
-	github.com/adrianliechti/wingman-engine v0.0.0
 )
 
 tool github.com/adrianliechti/go-shell/cmd/appbundle

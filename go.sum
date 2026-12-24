@@ -24,8 +24,8 @@ github.com/adrianliechti/wingman v0.0.0-20261223075955-732f3016febb h1:84f6Td5Ka
 github.com/adrianliechti/wingman v0.0.0-20261223075955-732f3016febb/go.mod h1:u5tAoNt+HRx4OMvZ6cZQf+xDEij6XrK6uKmysO/8jek=
 github.com/adrianliechti/wingman-engine v0.0.0-20261224135234-1eb60556385f h1:BhgT1aX7riDTWWeOV5jA2AqdXOSvV6UTqs+/q0PGkyA=
 github.com/adrianliechti/wingman-engine v0.0.0-20261224135234-1eb60556385f/go.mod h1:JzDEgaZeFTURvI1bLaqVhGxoqcIh6JkxRJv5RMY3eNM=
-github.com/adrianliechti/wingman-engine/server v0.0.0-20261224135234-1eb60556385f h1:01UXzrH6vZkk7M8R8IczVWv9g8ulZTabZ8lL9QzRpdU=
-github.com/adrianliechti/wingman-engine/server v0.0.0-20261224135234-1eb60556385f/go.mod h1:Ba6Sg0I8oKx+XB+SgqhOVO7bbk/nD8unrPVM3rHQ5IY=
+github.com/adrianliechti/wingman-engine/server v0.0.0-20261224165048-812624954e39 h1:u65KpeE18HKlRhPVRsYvNPNn3XG3jIg0FQi4nUt25/A=
+github.com/adrianliechti/wingman-engine/server v0.0.0-20261224165048-812624954e39/go.mod h1:5BMmuxCB1i1EFfytsCcK36hStzWHeu4urJ7cXq/hDck=
 github.com/agnivade/levenshtein v1.2.2 h1:fI8RgiztYX1Nn5pBHHqQ9EMCCklhrmXqPRIedFmx5M4=
 github.com/agnivade/levenshtein v1.2.2/go.mod h1:QVVI16kDrtSuwcpd0p1+xMC6Z/VfhtCyDIjcwga4/DU=
 github.com/anthropics/anthropic-sdk-go/v2 v2.27.0 h1:rLufG84cyu/iwXsJgTQpaVil9bqGQLSLzMv9ipPKeUk=
