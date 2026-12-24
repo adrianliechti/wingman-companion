@@ -649,3 +649,42 @@ func TestReserveRemoval(t *testing.T) {
 		t.Fatalf("failed removal left the model unavailable: %v", err)
 	}
 }
+
+func TestCalibrationReservation(t *testing.T) {
+	open := &fakeOpener{}
+	m := NewManager(open.open)
+	defer m.Close(context.Background())
+	m.Sync(100, []Config{{Model: "held", Path: "source", MemoryBytes: 60}})
+	if _, err := complete(t, m, "held"); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	release, err := m.ReserveCalibration(ctx, 75)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	if state(m, "held") != StateUnloaded {
+		t.Fatal("did not release idle model before calibration")
+	}
+	lm, _ := m.Model("held")
+	until, stop := context.WithTimeout(t.Context(), 20*time.Millisecond)
+	defer stop()
+	if err := lm.acquire(until); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("load during calibration: %v", err)
+	}
+	release()
+	if err := lm.acquire(ctx); err != nil {
+		t.Fatal(err)
+	}
+	defer lm.release()
+	wait, cancelWait := context.WithTimeout(t.Context(), 20*time.Millisecond)
+	defer cancelWait()
+	if _, err := m.ReserveCalibration(wait, 75); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("calibration interrupted an active model: %v", err)
+	}
+	if open.count() != 2 {
+		t.Fatalf("unexpected loads %d", open.count())
+	}
+}

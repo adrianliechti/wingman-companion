@@ -2,13 +2,15 @@ import { useEffect, useId, useLayoutEffect, useRef, useState, type ComponentProp
 import { ChevronRight, Loader2, X } from 'lucide-react';
 import { formatBytes } from '../format';
 
-export function MemoryEstimate({ bytes, budget }: { bytes?: number; budget?: number }) {
+export function MemoryEstimate({ bytes, budget, target }: { bytes?: number; budget?: number; target?: number }) {
   if (!bytes) return null;
   const over = !!budget && bytes > budget;
-  const title = over ? 'Above the memory budget. Wingman loads this model alone.' : 'Estimated memory for this model';
+  const tight = !!target && bytes > target;
+  const title = over ? 'Above the estimated memory limit. Open the model for suggestions.'
+    : tight ? 'Little room for temporary buffers. Open the model for suggestions.' : 'Estimated memory for this model';
   return (
-    <span className={`tabular shrink-0 text-xs ${over ? 'text-warning' : 'text-fg-dim'}`} title={title}>
-      ≈ {formatBytes(bytes)}
+    <span className={`tabular shrink-0 text-xs ${over || tight ? 'text-warning' : 'text-fg-dim'}`} title={title}>
+      {over ? 'Over · ' : tight ? 'Tight · ' : '≈ '}{formatBytes(bytes)}
     </span>
   );
 }
@@ -376,10 +378,17 @@ export function CopyText({ text, className = '' }: { text: string; className?: s
 /** A collapsed group of advanced options. */
 export function Advanced({ children, label = 'Advanced' }: { children: ReactNode; label?: string }) {
   const [open, setOpen] = useState(false);
+  const toggle = useRef<HTMLButtonElement>(null);
+
+  // Bring the controls into view in short windows, keeping the toggle visible.
+  useLayoutEffect(() => {
+    if (open) toggle.current?.scrollIntoView({ block: 'start' });
+  }, [open]);
 
   return (
     <div className="flex flex-col gap-3">
       <button
+        ref={toggle}
         type="button"
         className="flex w-fit items-center gap-1 text-xs font-medium text-fg-muted hover:text-fg"
         aria-expanded={open}

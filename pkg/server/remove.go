@@ -24,6 +24,10 @@ func (s *Server) handleRemoveDownload(w http.ResponseWriter, r *http.Request) {
 	}
 	s.settingsMu.Lock()
 	defer s.settingsMu.Unlock()
+	if s.packages.active() {
+		writeError(w, http.StatusConflict, errors.New("wait for the package operation to finish"))
+		return
+	}
 	id := r.PathValue("model")
 	dir, err := d.InstalledPath(id)
 	if err == nil {

@@ -53,6 +53,7 @@ type Config struct {
 	Model            string
 	Path             string
 	LinkTarget       string
+	WeightLayout     string
 	Options          engine.Options
 	Vision           bool
 	ImageGeneration  bool
@@ -101,14 +102,15 @@ type Manager struct {
 	open Opener
 	now  func() time.Time
 
-	mu       sync.Mutex
-	order    []string
-	models   map[string]*Model
-	retiring []*Model // removed or reconfigured, still holding memory
-	removing string   // folder reserved for removal, including assistant weights
-	budget   int64
-	changed  chan struct{}
-	closed   bool
+	mu          sync.Mutex
+	order       []string
+	models      map[string]*Model
+	retiring    []*Model // removed or reconfigured, still holding memory
+	removing    string   // folder reserved for removal, including assistant weights
+	budget      int64
+	calibration int64 // decoder reserved by an offline precision search
+	changed     chan struct{}
+	closed      bool
 
 	stop chan struct{}
 	done chan struct{}
@@ -202,7 +204,7 @@ func (m *Manager) Sync(budget int64, configs []Config) {
 }
 
 func sameEngine(a, b Config) bool {
-	return a.Path == b.Path && a.LinkTarget == b.LinkTarget && a.Options == b.Options &&
+	return a.Path == b.Path && a.LinkTarget == b.LinkTarget && a.WeightLayout == b.WeightLayout && a.Options == b.Options &&
 		a.ImageGeneration == b.ImageGeneration && a.Vision == b.Vision &&
 		a.SpeechGeneration == b.SpeechGeneration && a.Transcription == b.Transcription && a.Watermark == b.Watermark
 }
@@ -406,12 +408,39 @@ func (lm *Model) reservationLocked() int64 {
 	return lm.m.budget
 }
 
+// ReserveCalibration accounts for the temporary INT8 reference like another
+// model load. A search can wait for active requests, or be cancelled.
+func (m *Manager) ReserveCalibration(ctx context.Context, bytes int64) (func(), error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		if m.closed {
+			return nil, errors.New("local models are shutting down")
+		}
+		if m.calibration == 0 && m.makeRoomLocked(min(m.budget, bytes)) {
+			m.calibration = bytes
+			return sync.OnceFunc(func() {
+				m.mu.Lock()
+				defer m.mu.Unlock()
+				m.calibration = 0
+				m.notifyLocked()
+			}), nil
+		}
+		if err := m.waitLocked(ctx, m.changed); err != nil {
+			return nil, err
+		}
+	}
+}
+
 // makeRoomLocked evicts only enough idle models to fit the request. Close
 // is asynchronous: count those bytes until the engine actually releases
 // them, without evicting more models on each intervening state change.
 // A zero request trims idle models after a budget reduction.
 func (m *Manager) makeRoomLocked(need int64) bool {
-	free := m.budget
+	free := m.budget - min(m.budget, m.calibration)
 	var releasing, idle int64
 	for _, lm := range m.models {
 		switch lm.state {

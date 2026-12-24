@@ -62,3 +62,26 @@ func TestHomePaths(t *testing.T) {
 		t.Fatalf("default: %s", got)
 	}
 }
+
+func TestLocalExpertOptions(t *testing.T) {
+	l := &Local{Path: "/test", Model: "test", Bits: 8, ExpertBits: 4, ExpertGroupSize: 64, Backend: "metal", ExpertCacheMiB: 4096}
+	s := Default()
+	s.Providers = []Provider{{Type: TypeLocal, Local: l}}
+	s.Normalize()
+	if err := s.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		group, expert int
+		cache         int64
+		backend       string
+	}{
+		{128, 4, 0, "metal"}, {64, 8, 0, "metal"}, {64, 0, 0, "metal"},
+		{0, 4, 4096, "cpu"}, {0, 4, -1, "cuda"}, {0, 4, 1 << 43, "cuda"},
+	} {
+		l.ExpertGroupSize, l.ExpertBits, l.ExpertCacheMiB, l.Backend = tc.group, tc.expert, tc.cache, tc.backend
+		if err := s.Validate(); err == nil {
+			t.Errorf("accepted %+v", tc)
+		}
+	}
+}

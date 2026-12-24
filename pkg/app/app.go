@@ -164,7 +164,7 @@ func (a *App) watch(ctx context.Context) {
 func fingerprint(found []local.Found) string {
 	var b strings.Builder
 	for _, f := range found {
-		fmt.Fprintf(&b, "%s|%s|%s|%t|%s|%t|%t|%t|%t|%t|%s|%s\n", f.Path, f.LinkTarget, f.SuggestedModel,
+		fmt.Fprintf(&b, "%s|%s|%s|%s|%t|%s|%t|%t|%t|%t|%t|%s|%s\n", f.Path, f.LinkTarget, f.SuggestedModel, f.WeightLayout(),
 			f.Supported, f.Architecture, f.Vision, f.ImageGeneration, f.SpeechGeneration, f.Transcription, f.Watermark, f.Assistant, f.Error)
 	}
 	return b.String()
@@ -173,6 +173,7 @@ func fingerprint(found []local.Found) string {
 // Close stops serving and unloads the local models.
 func (a *App) Close() {
 	a.stop()
+	a.UI.Close()
 	a.Downloads.Close()
 	a.watching.Wait()
 

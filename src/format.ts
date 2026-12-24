@@ -47,6 +47,7 @@ export function formatIdle(seconds: number): string {
 
 export const architectures: Record<string, string> = {
   qwen4_moe: 'Qwen4',
+  gemma4: 'Gemma 4',
   muse_glimmer: 'Muse Glimmer',
   mistral5_nano: 'Mistral 5 Nano',
   inkling2_loop: 'Inkling 2',
@@ -72,6 +73,8 @@ interface Sizes {
   speech_generation?: boolean;
   transcription?: boolean;
   weight_bytes: Record<string, number>;
+  experts4?: Record<string, number>;
+  group_savings?: number;
   contexts: { tokens: number; kv_bytes: Record<string, number> }[];
   assistant_bytes?: number;
   predictor_bytes?: number;
@@ -79,6 +82,8 @@ interface Sizes {
 
 interface Choice {
   bits: number;
+  expert_bits?: number;
+  expert_group_size?: number;
   backend?: string;
   kv_bits?: number;
   context?: number;
@@ -91,6 +96,12 @@ export function estimateMemory(sizes: Sizes, choice: Choice, tokens: number): nu
   if (sizes.speech_generation || sizes.transcription) return sizes.weight_bytes[0] ?? 0;
   const bits = sizes.image_generation && choice.backend === 'cpu' ? 0 : choice.bits;
   let bytes = sizes.weight_bytes[bits] || sizes.weight_bytes[sizes.bits[0]] || 0;
+  const mixed = sizes.experts4?.[bits];
+  if (mixed && sizes.experts4) {
+    const expertBits = choice.expert_bits || bits;
+    if (expertBits === 4) bytes = mixed - (choice.expert_group_size === 64 ? sizes.group_savings ?? 0 : 0);
+    if (expertBits === 8) bytes = mixed + sizes.weight_bytes[8] - sizes.experts4[8];
+  }
   if (!bytes || sizes.image_generation) return bytes;
   const kvBits = choice.kv_bits === 8 || choice.kv_bits === 4 ? choice.kv_bits : 32;
   const size = sizes.contexts.find((c) => c.tokens >= tokens) ?? sizes.contexts.at(-1);

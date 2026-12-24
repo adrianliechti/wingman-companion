@@ -19,6 +19,10 @@ type Model struct {
 	Bytes int64  `json:"bytes"`
 	State string `json:"state"` // available, downloading, paused, failed, installed, external, blocked
 	Error string `json:"error,omitempty"`
+
+	// Approximate smaller weight layouts before the model is installed.
+	WeightBytes    int64 `json:"weight_bytes,omitempty"`
+	GPUWeightBytes int64 `json:"gpu_weight_bytes,omitempty"` // diffusion packing
 }
 
 // Manager owns the transfer independently of the settings window. A single
@@ -52,6 +56,7 @@ func (m *Manager) List() []Model {
 	for _, s := range m.snapshots {
 		id := s.id()
 		model := Model{ID: id, Repo: s.repo, Size: s.size, State: "available"}
+		model.WeightBytes, model.GPUWeightBytes = s.weightSizes()
 		dir := filepath.Join(m.dir, id)
 		if _, err := os.Lstat(dir); err == nil {
 			if s.matches(dir) {
@@ -93,6 +98,12 @@ func (m *Manager) needsBase(id string) bool {
 }
 
 var ErrUnknown = errors.New("unknown model")
+
+func (m *Manager) Active() bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.active != ""
+}
 
 func (m *Manager) Start(id string) error {
 	m.mu.Lock()

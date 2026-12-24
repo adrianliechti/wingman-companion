@@ -21,6 +21,10 @@ func TestKnownSnapshots(t *testing.T) {
 			t.Fatalf("invalid snapshot %s", s.id())
 		}
 		known[s.id()] = true
+		base, gpu := s.weightSizes()
+		if base <= 0 || base > s.size || gpu >= base || (gpu > 0) != strings.HasPrefix(s.id(), "Qwen-Image-") {
+			t.Errorf("review the weight estimate for %s at %s: base=%d, gpu=%d", s.repo, s.revision, base, gpu)
+		}
 		files := map[string]bool{}
 		for _, f := range s.files {
 			if !filepath.IsLocal(f.name) || files[f.name] {
@@ -33,9 +37,13 @@ func TestKnownSnapshots(t *testing.T) {
 			if !files["transformer/config.json"] || !files["model_index.json"] {
 				t.Errorf("missing Diffusers tree in %s", s.id())
 			}
-		case s.id() == "Qwen4-35B-A3B":
+		case strings.HasPrefix(s.id(), "Qwen4-35B-A3B"):
 			if !files["tokenizer.json"] || !files["chat_template.jinja"] {
 				t.Error("Qwen4 compatibility tokenizer not flattened")
+			}
+		case strings.HasPrefix(strings.ToLower(s.id()), "gemma-4-"):
+			if !files["config.json"] || !files["tokenizer.json"] || !files["model.safetensors.index.json"] {
+				t.Errorf("incomplete Gemma snapshot %s", s.id())
 			}
 		case s.id() == "chatterbox-turbo":
 			const perth = "perth_net_250000.pth.tar"
@@ -50,8 +58,13 @@ func TestKnownSnapshots(t *testing.T) {
 			}
 		}
 	}
-	if len(known) != 11 || !known["chatterbox-turbo"] || !known["whisper-large-v3-turbo"] {
+	if len(known) != 16 || !known["chatterbox-turbo"] || !known["whisper-large-v3-turbo"] {
 		t.Fatalf("known snapshots: %v", known)
+	}
+	for _, id := range []string{"gemma-4-26B-A4B-it", "gemma-4-31B-it", "Gemma-4-26B-A4B-NVFP4", "Gemma-4-31B-IT-NVFP4", "Qwen4-35B-A3B-NVFP4"} {
+		if !known[id] {
+			t.Errorf("missing snapshot %s", id)
+		}
 	}
 	if !errors.Is(m.Start("../other"), ErrUnknown) {
 		t.Error("accepted a path")

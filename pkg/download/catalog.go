@@ -32,6 +32,47 @@ type file struct {
 func (s snapshot) id() string      { return path.Base(s.repo) }
 func (s snapshot) staging() string { return "." + s.id() + "-" + s.revision + ".partial" }
 
+// Approximate minimum decoder bytes for the pinned chat releases. Use
+// wingman inspect on the original snapshot when updating a pin. A new
+// revision with the same name must never inherit an old measurement.
+// These exclude context, vision, the predictor and temporary buffers.
+var decoderSizes = map[string]int64{
+	"4d7ae4984b7db7de8f8457170b3f1a419ee76d52": 14_360_572_024, // Google Gemma 4 26B, INT4 groups of 64
+	"842da3794eaa0b77d5f08bae87a17459d91ff475": 19_190_334_704, // Google Gemma 4 31B, INT4
+	"c93e56b88723044caa5fb44d752795e41f7a0cc8": 20_162_564_608, // Qwen4, INT4 groups of 64
+	"a19cfe00be84568a6867111c9a68c9c44fdcffe6": 17.64e9,        // NVIDIA Gemma 4 26B
+	"4135a98a9b728a548947683219633b25682223ac": 31.48e9,        // NVIDIA Gemma 4 31B
+	"00b1f612ea8c24739c2fc38d010d92ce54349e22": 23.77e9,        // NVIDIA Qwen4
+	"5703cc202c340ac1bfcaa761345d5fd4cfc1d21c": 18.89e9,        // Inkling 2
+	"8b1fcd46eae2d962c3ccdab0d1dc929990ac2a07": 53.62e9,        // Mistral 5 Nano, INT8 dense layers
+	"a40eef960bfbb0afd41ced4ba1fc168f46d968bf": 14_367_468_544, // Muse INT4
+	"10be8b0abc62ea899ac715f7d9ad29517b203604": 15_673_099_536, // Muse NVFP4
+}
+
+func (s snapshot) weightSizes() (base, gpu int64) {
+	if n := decoderSizes[s.revision]; n > 0 {
+		return n, 0
+	}
+	if !strings.HasPrefix(s.id(), "Qwen-Image-") && !strings.HasSuffix(s.id(), "-assistant") &&
+		s.id() != "chatterbox-turbo" && s.id() != "whisper-large-v3-turbo" {
+		return 0, 0
+	}
+	var diffusion int64
+	for _, f := range s.files {
+		if strings.HasSuffix(f.name, ".safetensors") || strings.HasSuffix(f.name, ".pth.tar") {
+			base += f.size
+			if strings.HasPrefix(f.name, "transformer/") {
+				diffusion += f.size
+			}
+		}
+	}
+	if diffusion > 0 {
+		// Match local.Inspect. Only the diffusion matrices pack to INT4.
+		gpu = base - diffusion + diffusion*5/16
+	}
+	return base, gpu
+}
+
 // Existing installs predate the download manager. Match the published tree
 // by path and size without reading gigabytes of weights. Never follow links
 // or offer to trash a directory containing unrelated files.

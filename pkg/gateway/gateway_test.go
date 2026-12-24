@@ -45,6 +45,66 @@ func (fakeEngine) Generate(ctx context.Context, r engine.Request) iter.Seq2[engi
 func (fakeEngine) StreamsThinking() bool { return false }
 func (fakeEngine) Close()                {}
 
+func TestLocalWeightLayouts(t *testing.T) {
+	opened := make(chan engine.Options, 1)
+	m := local.NewManager(func(_ string, opts engine.Options) (local.Engine, error) {
+		opened <- opts
+		return fakeEngine{}, nil
+	})
+	g := New(activity.New(10), m)
+	defer m.Close(t.Context())
+	defer g.Close(t.Context())
+
+	s := testSettings()
+	s.Providers = s.Providers[:1]
+	s.Normalize()
+	l := s.Providers[0].Local
+	l.Backend, l.Bits, l.ExpertBits, l.ExpertGroupSize = "metal", 8, 4, 64
+	l.ExpertCacheMiB, l.KVBits = 4096, 8
+	found := []local.Found{{Name: "tiny", Inspection: local.Inspection{
+		Path: l.Path, SuggestedModel: l.Model, Supported: true, Routed: true,
+	}}}
+	check := func(bits, experts, group int, cache int64) {
+		t.Helper()
+		if err := g.ApplyWithDiscovered(s, found); err != nil {
+			t.Fatal(err)
+		}
+		body := `{"model":"tiny","messages":[{"role":"user","content":"hello"}]}`
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/chat/completions", strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		g.ServeApp(w, req)
+		if w.Code != 200 {
+			t.Fatal(w.Body.String())
+		}
+		select {
+		case opts := <-opened:
+			if opts.Bits != bits || opts.ExpertBits != experts || opts.ExpertGroupSize != group || opts.ExpertCacheBytes != cache || opts.KVBits != 8 {
+				t.Fatalf("unexpected engine options: %+v", opts)
+			}
+		default:
+			t.Fatal("reused a model after its weights changed")
+		}
+	}
+	check(8, 4, 64, 4<<30)
+	// Replacing the folder must discard stale packing options and reload
+	// the weights even when only the package ID changes.
+	found[0].Package = &engine.PackageInfo{ID: "first", Bits: 8}
+	check(0, 0, 0, 4<<30)
+	found[0].Package = &engine.PackageInfo{ID: "second", Bits: 8}
+	check(0, 0, 0, 4<<30)
+	found[0].Package, found[0].ModelOptNVFP4, found[0].Routed = nil, true, false
+	check(0, 0, 0, 0)
+	if l.Bits != 8 || l.ExpertBits != 4 || l.ExpertGroupSize != 64 || l.ExpertCacheMiB != 4096 {
+		t.Fatal("gateway mutated the saved settings")
+	}
+	// The engine options alone cannot distinguish a source-precision
+	// snapshot from an NVFP4 replacement at the same path.
+	l.Bits, l.ExpertBits, l.ExpertGroupSize, l.ExpertCacheMiB = 0, 0, 0, 0
+	found[0].ModelOptNVFP4 = false
+	check(0, 0, 0, 0)
+}
+
 func TestImageCapabilitiesAndRouting(t *testing.T) {
 	s := testSettings()
 	s.Providers = s.Providers[:1]

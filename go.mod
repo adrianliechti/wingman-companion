@@ -5,8 +5,8 @@ go 1.27.5
 require (
 	github.com/adrianliechti/go-shell v0.1.13-0.20261223115403-581dfe6bba52
 	github.com/adrianliechti/wingman v0.0.0-20261223075955-732f3016febb
-	github.com/adrianliechti/wingman-engine v0.0.0-20261223133851-aa8c418bc201
-	github.com/adrianliechti/wingman-engine/server v0.0.0-20261223133851-aa8c418bc201
+	github.com/adrianliechti/wingman-engine v0.0.0-20261224135234-1eb60556385f
+	github.com/adrianliechti/wingman-engine/server v0.0.0-20261224135234-1eb60556385f
 	github.com/gorilla/websocket v1.5.4-0.20250319132907-e064f32e3674
 	golang.org/x/sys v0.51.0
 )
@@ -131,7 +131,7 @@ require (
 	google.golang.org/protobuf v1.36.12 // indirect
 )
 
-// wingman-engine/server at aa8c418 requires two unpublished v0.0.0
+// wingman-engine/server requires two unpublished v0.0.0
 // placeholders, which would take precedence over the pseudo-versions above.
 exclude (
 	github.com/adrianliechti/wingman v0.0.0

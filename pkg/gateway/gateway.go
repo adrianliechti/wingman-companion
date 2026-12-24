@@ -166,11 +166,22 @@ func (g *Gateway) ApplyWithDiscovered(s settings.Settings, found []local.Found) 
 			if report.IncompleteSpeech(l.Architecture) {
 				continue
 			}
+			// A folder may now hold a package in place of its source.
+			// Never apply an old quantization override to fixed weights.
+			if report.FixedWeights() {
+				l.Bits, l.ExpertBits, l.ExpertGroupSize = 0, 0, 0
+				l.Assistant = ""
+				l.MTP = l.MTP && report.Predictor
+			}
+			if report == nil || !report.Routed || l.Backend == "cpu" {
+				l.ExpertCacheMiB = 0
+			}
 			context, memory := report.Estimate(l, budget)
 			locals = append(locals, local.Config{
 				Model:            l.Model,
 				Path:             l.Path,
 				LinkTarget:       linkTarget,
+				WeightLayout:     report.WeightLayout(),
 				MemoryBytes:      memory,
 				Vision:           report != nil && report.Vision,
 				ImageGeneration:  report != nil && report.ImageGeneration,
@@ -178,13 +189,15 @@ func (g *Gateway) ApplyWithDiscovered(s settings.Settings, found []local.Found) 
 				Transcription:    report != nil && report.Transcription,
 				Watermark:        report != nil && report.Watermark,
 				Options: engine.Options{
-					Backend:    l.Backend,
-					Bits:       l.Bits,
-					ExpertBits: l.ExpertBits,
-					KVBits:     l.KVBits,
-					Context:    context,
-					MTP:        l.MTP,
-					DFlash2:    l.Assistant,
+					Backend:          l.Backend,
+					Bits:             l.Bits,
+					ExpertBits:       l.ExpertBits,
+					ExpertGroupSize:  l.ExpertGroupSize,
+					ExpertCacheBytes: l.ExpertCacheMiB << 20,
+					KVBits:           l.KVBits,
+					Context:          context,
+					MTP:              l.MTP,
+					DFlash2:          l.Assistant,
 				},
 				IdleTimeout: time.Duration(l.IdleTimeout) * time.Second,
 				AutoContext: func() int { return local.AutoContext(l, budget) },

@@ -5,6 +5,8 @@ OpenAI, Anthropic and Gemini compatible API, like Ollama or LM Studio.
 
 - **Local models** run in-process on [wingman-engine](https://github.com/adrianliechti/wingman-engine).
   Wingman lists the models in `/v1/models` and loads them on demand.
+  In **Models**, [make a smaller standalone copy](#optimized-copies)
+  of a local Qwen4 or Gemma 4 snapshot, or download NVIDIA's NVFP4 releases.
 - **Chat** opens in a new window from the menu bar. Dictate a message,
   listen to a reply, transcribe a recording or generate speech. You can
   also ask about images with a vision model or generate images. Use
@@ -178,7 +180,19 @@ curl http://127.0.0.1:4242/v1/images/generations \
 In **Models**, click **+** next to **Local models** to open the built-in
 Hugging Face catalog. Hover over an action icon to see its name.
 
-The size in **Download models** is the source download, before any local packing.
+Compare the two columns in **Download models**. **Download** is the disk
+space for the published files. **Weights** estimates the smallest supported
+weight layout for the default device. Allow extra room for context, images,
+optional assistants and temporary buffers. An assistant's **+** amount is
+in addition to its base model. The catalog also shows free space on the
+models volume when available.
+
+Under **Chat and vision**, the Gemma 4 26B A4B and 31B instruction
+models and Qwen4 35B A3B support local conversion. **NVIDIA NVFP4** lists
+the prequantized releases for the same three sizes. The GPU can use their
+stored weights directly. Download size and memory use can differ substantially.
+For example, NVIDIA Gemma 4 31B needs about 31.5 GB just for the decoder.
+The larger Google download can use about 19.2 GB with 4-bit weights.
 You can close Settings while a download runs. Pause and resume from the
 same dialog, including after quitting the app. One download runs at a time.
 
@@ -197,7 +211,7 @@ paths and sizes. A folder icon marks a link, missing or extra files, or a size
 mismatch. Manage those folders directly on disk.
 
 Wingman scans the models directory every 10 seconds and follows symlinks
-to Hugging Face model folders. The folder or link name supplies the default
+to Hugging Face snapshots and Wingman packages. The folder or link name supplies the default
 model ID (`Qwen4-35B-A3B` → `qwen4-35b-a3b`). Muse DFlash-2 assistants
 (`<model>-assistant`) are skipped.
 
@@ -225,11 +239,95 @@ Under **Models**, select a row to edit the model. The number beside it
 estimates memory use when loaded. You can reset discovered models to their
 defaults or remove an external folder from Wingman without deleting its files.
 
-Language models use 4-bit weights by default (the shipped weights for
-Muse, Mistral and Inkling), a full-precision KV cache and no speculative
-decoding. The model dialog shows its name, context length, idle timeout and
-estimated memory. Find weights, KV cache, device and speculative decoding under
-**Advanced**.
+### Suggested settings
+
+Open a local model in **Models**. The bar shows the current estimate.
+**Use suggestion** previews settings for this model and the selected device.
+Click **Save** to keep them or close the dialog to discard the changes.
+**Advanced** shows the individual controls. Changing weight precision can
+create a separate disk cache on first load.
+
+Wingman uses **General → Local settings → Maximum memory** and, for a GPU,
+the smaller of that budget and the Metal recommended working set or CUDA
+device capacity. It aims to leave 10% of that limit, up to 2 GiB, for
+temporary buffers. **Tight** means the estimate leaves less room. **Over**
+means it exceeds the limit. These are estimates for one model. They do
+not measure current free memory or guarantee that a model will load.
+If the relevant memory information is unavailable, manual controls remain
+available without a device-specific suggestion.
+
+For chat, Wingman tries to keep a context you selected. On **Automatic**
+it first targets 32K tokens or the model's limit, whichever is smaller.
+It tries full-precision KV first, then 8-bit and 4-bit KV, then shorter
+contexts. Within each choice it prefers higher precision among the
+supported packed weights. Any remaining room can extend the automatic
+window. Wingman may propose a specific length to leave space for buffers.
+Suggestions preserve the device, speculative decoding and idle timeout.
+For images, Wingman checks the original weights before trying GPU compression.
+
+For example, on a 32 GiB M4 with the default 75% budget, Qwen4 35B A3B
+gets a **Mixed precision** suggestion with INT8 dense layers, INT4 experts
+in groups of 64 and a 32K context. The estimated 22.9 GB includes the KV
+cache. Choosing 128K can lead to an 8-bit KV suggestion instead.
+
+### Optimized copies
+
+1. In **Models**, open an original Qwen4 or Gemma 4 model in the scanned
+   directory and click **Optimize…**. Choose a new folder name. The name
+   also determines the new model's default API ID.
+2. Review the suggested copy. **Advanced** lets you change precision,
+   expert groups and the Qwen4 lookup table. **Mixed** uses INT8 dense
+   layers and INT4 experts. Groups of **32** trade more storage and
+   memory for finer quantization than groups of **64**. Qwen4 also offers
+   **Balanced**, which keeps selected layers in INT8.
+3. Qwen4 suggestions use an INT4 table. The original BF16 table is
+   40.96 GB. FP8 takes 20.48 GB and INT4 takes 12.80 GB. The table stays
+   on disk. Mixed precision, groups of 64 and the INT4 table give a
+   Qwen4 35B A3B copy of about **35.7 GB** with **21.5 GB** of decoder weights.
+4. Check the preview and free space. If the copy is too large for the disk,
+   Wingman checks whether a smaller 4-bit copy would fit and offers it
+   when available. Click **Create copy** to start writing. The
+   source stays in place, so the copy needs additional disk space. Reduced
+   precision can change answers. Compare both models on your own prompts.
+
+Context and KV precision in the preview illustrate the expected memory use.
+You can choose both independently on the new model.
+
+Under **Advanced**, **Calibrate to a memory budget** measures which dense layers benefit from
+INT8 on up to 256 tokens of your sample text. The decoder budget in MiB
+excludes the lookup table, KV cache, vision, optional predictor and temporary
+buffers. The preview shows the INT4 to INT8 range without running inference.
+Creating the copy runs calibration on the selected device and needs memory
+for the larger INT8 reference. Sample text stays local and is never saved.
+
+You can close Settings while the operation runs. Reopen **Models** to see
+progress or cancel. Quitting the app cancels unfinished work. Pause any
+download first. Wingman writes one temporary copy, verifies it and moves
+it into place. It reuses existing weight cache entries without adding
+another cache copy. Cancelling discards the unfinished copy.
+
+The new model appears with a **Package** badge. Move its entire folder,
+including `wingman.json` and `weights-*.wm`, to use it on another machine.
+**Verify files** checks the contents again. Only open packages you trust.
+Manage these folders on disk. The catalog's trash controls apply only to
+matching downloads.
+
+### Runtime settings
+
+Ordinary language models default to 4-bit weights, a full-precision KV
+cache and no speculative decoding. Muse, Mistral and Inkling use shipped
+weights by default. Packages and NVIDIA releases always use their stored
+weight layout. **Advanced** still lets you change the KV cache, device
+and supported speculative decoding settings.
+
+On original routed Qwen4 and Gemma 4 models, **Dense weights**, **Routed
+experts** and **Expert group size** configure loading without creating a
+standalone package. Changing precision or group size may create a large
+additional weight cache on first use. On GPU, **GPU expert cache** can
+limit resident expert storage for these families, including their packaged
+and NVFP4 variants. Try **4 GiB** for NVIDIA Qwen4 on a 32 GB Mac. Smaller
+limits may slow generation. The memory budget still counts the full
+decoder because offloaded weights can use system memory.
 
 The engine reserves the whole KV cache when a model loads, and its own default
 of 4,096 tokens is too short for agents. **Automatic** context picks the
@@ -258,9 +356,10 @@ length up to the model's limit can be chosen by hand.
   Actual use varies with temporary buffers and device overhead.
 - The engine runs one request at a time
   per image model and releases the weights after each request.
-- Packed 4/8-bit weights are cached in `$WINGMAN_HOME/cache/weights`
+- On-demand 4/8-bit conversions are cached in `$WINGMAN_HOME/cache/weights`
   (`~/.wingman/cache/weights`; set `WINGMAN_HOME` to move it). The first
-  load of a model packs its weights and takes much longer than later loads.
+  load of an original model can take much longer than later loads.
+  Standalone packages load without the original snapshot or this cache.
 
 ## Usage
 

@@ -56,6 +56,7 @@ type Server struct {
 
 	// Serialize settings writes and gateway swaps with background refreshes.
 	settingsMu sync.Mutex
+	packages   packageJobs
 
 	// navigation tells open pages which view to show.
 	navMu sync.Mutex
@@ -75,6 +76,10 @@ func New(opts Options) *Server {
 	s.mux.HandleFunc("POST /api/local/inspect", s.handleInspect)
 	s.mux.HandleFunc("GET /api/local/discovered", s.handleDiscovered)
 	s.mux.HandleFunc("POST /api/local/rescan", s.handleRescan)
+	s.mux.HandleFunc("POST /api/local/package/preview", s.handlePackagePreview)
+	s.mux.HandleFunc("POST /api/local/package", s.handlePackageStart)
+	s.mux.HandleFunc("GET /api/local/package", s.handlePackageStatus)
+	s.mux.HandleFunc("DELETE /api/local/package/{id}", s.handlePackageCancel)
 	s.mux.HandleFunc("GET /api/local/downloads", s.handleDownloads)
 	s.mux.HandleFunc("POST /api/local/downloads/{model}", s.handleDownloads)
 	s.mux.HandleFunc("DELETE /api/local/downloads/{model}", s.handleDownloads)
@@ -108,6 +113,7 @@ func (s *Server) handleInfo(w http.ResponseWriter, r *http.Request) {
 		"models_dir":    s.opts.Models.Dir,
 		"memory":        local.SystemMemory(s.opts.Settings.Get().Engine.MemoryPercent()),
 		"backend":       settings.DefaultBackend(),
+		"gpu":           local.SystemGPU(),
 	})
 }
 
@@ -344,7 +350,10 @@ func (s *Server) discovered() map[string]any {
 		models = append(models, d)
 	}
 
-	return map[string]any{"dir": s.opts.Models.Dir, "models": models, "external": external}
+	return map[string]any{
+		"dir": s.opts.Models.Dir, "models": models, "external": external,
+		"free_bytes": freeSpace(s.opts.Models.Dir),
+	}
 }
 
 func (s *Server) handleDiscovered(w http.ResponseWriter, r *http.Request) {
@@ -370,7 +379,13 @@ func (s *Server) handleDownloads(w http.ResponseWriter, r *http.Request) {
 	var err error
 	switch r.Method {
 	case http.MethodPost:
-		err = d.Start(r.PathValue("model"))
+		s.settingsMu.Lock()
+		if s.packages.active() {
+			err = errors.New("wait for the package operation to finish")
+		} else {
+			err = d.Start(r.PathValue("model"))
+		}
+		s.settingsMu.Unlock()
 	case http.MethodDelete:
 		err = d.Pause(r.PathValue("model"))
 	}

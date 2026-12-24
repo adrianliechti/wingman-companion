@@ -101,11 +101,13 @@ type Local struct {
 
 	Architecture string `json:"architecture,omitempty"`
 
-	Backend    string `json:"backend,omitempty"` // cpu, metal or cuda
-	Bits       int    `json:"bits"`              // 0 keeps source precision, 4 or 8 packs
-	ExpertBits int    `json:"expert_bits,omitempty"`
-	KVBits     int    `json:"kv_bits,omitempty"` // 0/32, 8 or 4
-	Context    int    `json:"context,omitempty"` // 0 uses the engine default
+	Backend         string `json:"backend,omitempty"` // cpu, metal or cuda
+	Bits            int    `json:"bits"`              // 0 keeps source precision, 4 or 8 packs
+	ExpertBits      int    `json:"expert_bits,omitempty"`
+	ExpertGroupSize int    `json:"expert_group_size,omitempty"`
+	ExpertCacheMiB  int64  `json:"expert_cache_mib,omitempty"` // GPU expert storage, 0 keeps all resident
+	KVBits          int    `json:"kv_bits,omitempty"`          // 0/32, 8 or 4
+	Context         int    `json:"context,omitempty"`          // 0 uses the engine default
 
 	MTP       bool   `json:"mtp,omitempty"`       // Qwen4 / Mistral 5 predictor
 	Assistant string `json:"assistant,omitempty"` // Muse DFlash-2 assistant directory
@@ -230,8 +232,14 @@ func (s Settings) Validate() error {
 			if l.ExpertBits != 0 && l.ExpertBits != 4 && l.ExpertBits != 8 {
 				return fmt.Errorf("%s: expert bits must be 0, 4 or 8", label)
 			}
+			if g := l.ExpertGroupSize; g != 0 && ((g != 32 && g != 64) || !(l.ExpertBits == 4 || l.ExpertBits == 0 && l.Bits == 4)) {
+				return fmt.Errorf("%s: groups of 32 or 64 require 4-bit routed experts", label)
+			}
 			if l.KVBits != 32 && l.KVBits != 8 && l.KVBits != 4 {
 				return fmt.Errorf("%s: KV bits must be 32, 8 or 4", label)
+			}
+			if l.ExpertCacheMiB < 0 || l.ExpertCacheMiB > (1<<43)-1 || l.ExpertCacheMiB > 0 && l.Backend == "cpu" {
+				return fmt.Errorf("%s: expert cache must be a nonnegative GPU memory limit in MiB", label)
 			}
 			if l.Context < 0 {
 				return fmt.Errorf("%s: context must not be negative", label)

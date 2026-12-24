@@ -26,6 +26,18 @@ type Inspection struct {
 	SampleRate       int    `json:"sample_rate,omitempty"`
 	Watermark        bool   `json:"watermark,omitempty"`
 
+	// Use the stored decoder size for fixed layouts. The lexical table stays on disk.
+	Package       *engine.PackageInfo `json:"package,omitempty"`
+	ModelOptNVFP4 bool                `json:"modelopt_nvfp4,omitempty"`
+	PayloadBytes  int64               `json:"payload_bytes,omitempty"`
+	TableBytes    int64               `json:"table_bytes,omitempty"`
+	CanPack       bool                `json:"can_pack,omitempty"`
+	Routed        bool                `json:"routed,omitempty"`
+	// Decoder size by dense precision with INT4 routed experts, plus the
+	// reduction from changing those experts to groups of 64.
+	Experts4     map[int]int64 `json:"experts4,omitempty"`
+	GroupSavings int64         `json:"group_savings,omitempty"`
+
 	// SuggestedModel is a model ID derived from the folder name.
 	SuggestedModel string `json:"suggested_model"`
 
@@ -53,7 +65,23 @@ type Inspection struct {
 }
 
 // Chatterbox has no top-level config. The engine recognizes its T3 weights.
-var modelMarkers = []string{"config.json", "params.json", "model_index.json", "t3_turbo_v1.safetensors"}
+var modelMarkers = []string{"config.json", "params.json", "model_index.json", "t3_turbo_v1.safetensors", "wingman.json"}
+
+func (i *Inspection) FixedWeights() bool {
+	return i != nil && (i.Package != nil || i.ModelOptNVFP4)
+}
+
+// WeightLayout distinguishes fixed formats that use the same zero-valued
+// engine options as an original checkpoint at source precision.
+func (i *Inspection) WeightLayout() string {
+	if !i.FixedWeights() {
+		return ""
+	}
+	if i.Package != nil {
+		return "package:" + i.Package.ID
+	}
+	return "nvfp4"
+}
 
 // IncompleteSpeech identifies a saved speech model even if a partial copy
 // no longer reports its capabilities. Other configured folders retain their
@@ -83,7 +111,7 @@ func Inspect(dir string) (*Inspection, error) {
 	}
 
 	if !slices.ContainsFunc(modelMarkers, func(name string) bool { return exists(filepath.Join(dir, name)) }) {
-		return nil, errors.New("no model configuration found: choose a Hugging Face model folder")
+		return nil, errors.New("choose a Hugging Face snapshot or a Wingman package folder")
 	}
 
 	report, err := engine.Inspect(dir)
@@ -102,6 +130,10 @@ func Inspect(dir string) (*Inspection, error) {
 		Transcription:    report.Transcription,
 		SampleRate:       report.SampleRate,
 		Watermark:        report.Watermark,
+		Package:          report.Package,
+		ModelOptNVFP4:    report.ModelOptNVFP4,
+		PayloadBytes:     report.SourceBytes,
+		TableBytes:       report.DiskEmbeddingBytes,
 		SuggestedModel:   SuggestModelID(filepath.Base(dir)),
 		ContextLimit:     report.ContextLimit,
 		Contexts:         []ContextSize{},
@@ -132,15 +164,27 @@ func Inspect(dir string) (*Inspection, error) {
 		return i, nil
 	}
 
+	meta := readTextConfig(dir)
 	i.Contexts = contextSizes(report.ContextLimit, map[int]int64{
 		32: report.KVBytesAt4096,
 		8:  report.KVBytesAt4096Int8,
 		4:  report.KVBytesAt4096Int4,
-	}, report.KVBytesPerToken, windowedShare(dir))
+	}, report.KVBytesPerToken, meta.windowedShare())
+	i.Predictor = report.Architecture == "qwen4_moe" && meta.MTPLayers > 0
+	i.Routed = report.Architecture == "qwen4_moe" || report.Architecture == "gemma4" && meta.MoE
+	if i.FixedWeights() {
+		i.Bits = []int{0}
+		i.WeightBytes = map[int]int64{0: report.StoredWeightBytes}
+		return i, nil
+	}
 	switch report.Architecture {
-	case "qwen4_moe":
-		i.Predictor = true
+	case "qwen4_moe", "gemma4":
+		i.CanPack = report.Supported
 		i.Bits = []int{4, 8, 0}
+		if report.WeightBytes8Experts4 > 0 {
+			i.Experts4 = map[int]int64{0: report.WeightBytesSourceExperts4, 4: report.WeightBytes4, 8: report.WeightBytes8Experts4}
+			i.GroupSavings = report.WeightBytes4 - report.WeightBytes4ExpertGroup64
+		}
 	case "mistral5_nano":
 		// 4 keeps the shipped MXFP4/BF16 mix; 8 packs the dense layers.
 		i.Predictor = true

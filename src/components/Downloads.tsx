@@ -1,16 +1,18 @@
 import { useEffect, useState } from 'react';
 import { Download, Folder, Pause, Play, RotateCw, Trash2 } from 'lucide-react';
-import { api, type DownloadModel } from '../api';
+import { api, type DownloadModel, type Info } from '../api';
 import { formatBytes } from '../format';
+import { computer } from '../recommend';
 import { Dialog, ErrorText, IconButton, Spinner } from './ui';
 
-const sections = ['Chat and vision', 'Image generation', 'Speech', 'Muse assistants'];
+const sections = ['Chat and vision', 'NVIDIA NVFP4', 'Image generation', 'Speech', 'Muse assistants'];
 const speech: Record<string, string> = {
   'chatterbox-turbo': 'Text to speech',
   'whisper-large-v3-turbo': 'Speech to text',
 };
 
-function section(id: string) {
+function section({ id, repo }: DownloadModel) {
+  if (repo.startsWith('nvidia/')) return 'NVIDIA NVFP4';
   if (id.endsWith('-assistant')) return 'Muse assistants';
   if (speech[id]) return 'Speech';
   return id.startsWith('Qwen-Image-') ? 'Image generation' : 'Chat and vision';
@@ -68,8 +70,15 @@ export function useDownloads(open: boolean) {
   return { models, active, progress: active && `${percent(active)}%`, busy, error: error ?? loadError, toggle, remove };
 }
 
-export function DownloadList({ folder, downloads }: { folder: string; downloads: ReturnType<typeof useDownloads> }) {
+export function DownloadList({ folder, downloads, packaging, info, free }: {
+  folder: string;
+  downloads: ReturnType<typeof useDownloads>;
+  packaging: boolean;
+  info?: Info;
+  free?: number;
+}) {
   const { models, active, busy, error, toggle, remove } = downloads;
+  const pc = computer(info, info?.backend || 'cpu');
   const [confirming, setConfirming] = useState<DownloadModel>();
   const [removeError, setRemoveError] = useState<string>();
 
@@ -86,26 +95,38 @@ export function DownloadList({ folder, downloads }: { folder: string; downloads:
 
   return (
     <div className="flex flex-col gap-2">
-      <p className="hint">
-        Model downloads continue in the background.
-        <span className="selectable block truncate font-mono" title={folder}>{folder}</span>
-      </p>
+      <div className="flex flex-col gap-1">
+        <p className="flex flex-wrap items-center justify-between gap-x-2 text-xs font-medium">
+          <span>{pc.name} · {pc.limit ? `${formatBytes(pc.limit)} ${pc.label}` : pc.issue}</span>
+          {free !== undefined && free >= 0 && <span>{formatBytes(free) || '0 B'} free on disk</span>}
+        </p>
+        <p className="hint">Weights show the smallest estimated memory use. Context and buffers need more.</p>
+        {packaging && <p className="hint">You can download models once the package operation finishes.</p>}
+        <span className="hint selectable block truncate font-mono" title={folder}>{folder}</span>
+      </div>
       <ErrorText>{error}</ErrorText>
       {!models.length && !error && <Spinner />}
       {sections.map((group) => {
-        const items = models.filter((m) => section(m.id) === group);
+        const items = models.filter((m) => section(m) === group);
         if (!items.length) return null;
         return (
           <section key={group} className="flex flex-col gap-1">
-            <div className="flex items-baseline justify-between gap-2">
-              <h3 className="font-semibold">{group}</h3>
-              {items.some((m) => m.state === 'blocked') && <span className="hint">Requires the matching Muse model</span>}
+            <div className="flex items-baseline gap-2 pr-10">
+              <h3 className="flex-1 font-semibold">{group}</h3>
+              <span className="hint w-24 text-right">Weights</span>
+              <span className="hint w-18 text-right">Download</span>
             </div>
+            {items.some((m) => m.state === 'blocked') && <span className="hint">Requires the matching Muse model</span>}
+            {group === 'NVIDIA NVFP4' && <p className="hint">Ready to run with fixed weights.</p>}
             <div className="card row-list overflow-hidden">
               {items.map((m) => {
                 const running = m.state === 'downloading';
                 const partial = m.bytes > 0 && m.state !== 'installed';
                 const blocked = m.state === 'blocked';
+                const weights = info?.backend === 'cpu' ? m.weight_bytes : m.gpu_weight_bytes || m.weight_bytes;
+                const tight = !!weights && !!pc.limit && weights > pc.target;
+                const over = tight && weights > pc.limit;
+                const lowDisk = free !== undefined && free >= 0 && m.size - m.bytes > free && m.state !== 'external' && !running;
                 const action = running ? 'Pause' : m.state === 'paused' ? 'Resume' : m.state === 'failed' ? 'Retry' : 'Download';
                 const Icon = { Pause, Resume: Play, Retry: RotateCw, Download }[action];
                 return (
@@ -115,9 +136,12 @@ export function DownloadList({ folder, downloads }: { folder: string; downloads:
                         {m.id}
                         {speech[m.id] && <span className="hint font-normal"> · {speech[m.id]}</span>}
                       </span>
-                      <span className="tabular text-xs text-fg-dim">
-                        {partial && `${formatBytes(m.bytes)} of `}{formatBytes(m.size)}
-                        {running && (percent(m) === 100 ? ' · Verifying…' : ` · ${percent(m)}%`)}
+                      <span className={`tabular w-24 shrink-0 text-right text-xs ${tight ? 'text-warning' : 'text-fg-dim'}`}>
+                        {tight && <strong className="font-medium">{over ? 'Over' : 'Tight'} · </strong>}
+                        {m.id.endsWith('-assistant') && '+'}{formatBytes(weights) || '—'}
+                      </span>
+                      <span className={`tabular w-18 shrink-0 text-right text-xs ${lowDisk ? 'text-warning' : 'text-fg-dim'}`}>
+                        {formatBytes(m.size)}
                       </span>
                       {m.state === 'external' ? (
                         <span
@@ -133,7 +157,7 @@ export function DownloadList({ folder, downloads }: { folder: string; downloads:
                           className="btn-ghost size-6 not-disabled:hover:text-danger"
                           label={`Move ${m.id} to Trash`}
                           aria-haspopup="dialog"
-                          disabled={busy || !!active}
+                          disabled={busy || !!active || packaging}
                           onClick={() => {
                             setRemoveError(undefined);
                             setConfirming(m);
@@ -146,15 +170,21 @@ export function DownloadList({ folder, downloads }: { folder: string; downloads:
                           className="btn-ghost size-6"
                           label={`${action} ${m.id}`}
                           title={blocked ? 'Install the matching Muse model first' : undefined}
-                          disabled={busy || blocked || (!!active && !running)}
+                          disabled={busy || blocked || ((packaging || !!active) && !running)}
                           onClick={() => toggle(m)}
                         >
                           <Icon />
                         </IconButton>
                       )}
                     </div>
+                    {lowDisk && <p className="hint text-warning">Needs {formatBytes(m.size - m.bytes - free)} more disk space to download.</p>}
                     {(partial || running) && (
-                      <progress className="mb-1 h-1 w-full accent-accent" aria-label={m.id} value={m.bytes} max={m.size} />
+                      <>
+                        <span className="hint tabular">{formatBytes(m.bytes) || '0 B'} of {formatBytes(m.size)}
+                          {running && (percent(m) === 100 ? ' · Verifying…' : ` · ${percent(m)}%`)}
+                        </span>
+                        <progress className="mb-1 h-1 w-full accent-accent" aria-label={m.id} value={m.bytes} max={m.size} />
+                      </>
                     )}
                     <ErrorText>{m.error}</ErrorText>
                   </div>
@@ -176,7 +206,7 @@ export function DownloadList({ folder, downloads }: { folder: string; downloads:
               </button>
               <button
                 className="btn bg-danger text-white not-disabled:hover:opacity-90 dark:text-bg"
-                disabled={busy || !!active || !models.some((m) => m.id === confirming.id && m.state === 'installed')}
+                disabled={busy || !!active || packaging || !models.some((m) => m.id === confirming.id && m.state === 'installed')}
                 onClick={confirmRemoval}
               >
                 {busy && <Spinner />}Move to Trash

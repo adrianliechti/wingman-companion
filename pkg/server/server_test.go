@@ -55,6 +55,35 @@ func call(t *testing.T, s *Server, method, path, body string) (int, string) {
 	return rec.Code, rec.Body.String()
 }
 
+func TestAdviceInputs(t *testing.T) {
+	s, store := newTestServer(t)
+	for _, percent := range []int{50, 90} {
+		st := store.Get()
+		st.Engine.MaxMemory = percent
+		if _, err := store.Save(st); err != nil {
+			t.Fatal(err)
+		}
+		var info struct {
+			Memory local.Memory
+			GPU    *local.GPU
+		}
+		code, body := call(t, s, "GET", "/api/info", "")
+		if code != 200 || json.Unmarshal([]byte(body), &info) != nil || info.Memory != local.SystemMemory(percent) {
+			t.Fatalf("memory at %d%%: %s", percent, body)
+		}
+		if gpu := local.SystemGPU(); (gpu == nil) != (info.GPU == nil) || gpu != nil && *gpu != *info.GPU {
+			t.Fatalf("GPU capabilities: %s", body)
+		}
+	}
+	var list struct {
+		Free *int64 `json:"free_bytes"`
+	}
+	code, body := call(t, s, "GET", "/api/local/discovered", "")
+	if code != 200 || json.Unmarshal([]byte(body), &list) != nil || list.Free == nil || *list.Free < -1 {
+		t.Fatalf("models volume: %s", body)
+	}
+}
+
 func mockOpenAI(t *testing.T) {
 	t.Helper()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

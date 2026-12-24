@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"sync"
 
 	"github.com/adrianliechti/wingman-companion/pkg/settings"
 )
@@ -18,6 +19,17 @@ type Memory struct {
 	Total  int64 `json:"total"`
 	Budget int64 `json:"budget"`
 }
+
+// GPU describes the device used by the compiled engine. Memory is Metal's
+// recommended working set or CUDA device zero's capacity, never free RAM.
+type GPU struct {
+	Backend string `json:"backend"`
+	Name    string `json:"name,omitempty"`
+	Memory  int64  `json:"memory,omitempty"`
+}
+
+// Query hardware only when the desktop asks, without opening a model.
+var SystemGPU = sync.OnceValue(probeGPU)
 
 // SystemMemory reports physical memory and the given percent of it as the
 // budget.
@@ -46,6 +58,17 @@ func (i *Inspection) MemoryBytes(l settings.Local, tokens int) int64 {
 	bytes := i.WeightBytes[l.Bits]
 	if bytes == 0 && len(i.Bits) > 0 {
 		bytes = i.WeightBytes[i.Bits[0]]
+	}
+	if mixed := i.Experts4[l.Bits]; mixed > 0 {
+		switch {
+		case l.ExpertBits == 4 || l.ExpertBits == 0 && l.Bits == 4:
+			bytes = mixed
+			if l.ExpertGroupSize == 64 {
+				bytes -= i.GroupSavings
+			}
+		case l.ExpertBits == 8:
+			bytes = mixed + i.WeightBytes[8] - i.Experts4[8]
+		}
 	}
 	if bytes <= 0 {
 		return 0
@@ -171,33 +194,34 @@ func contextSizes(limit int, at map[int]int64, perToken int64, windowed float64)
 	return sizes
 }
 
-// windowedShare is the fraction of KV layers that use sliding attention,
-// from the Hugging Face config's layer_types. Linear-attention layers keep
-// no KV cache and are not counted.
-func windowedShare(dir string) float64 {
+type textConfig struct {
+	LayerTypes []string `json:"layer_types"`
+	MTPLayers  int      `json:"mtp_num_hidden_layers"`
+	MoE        bool     `json:"enable_moe_block"`
+}
+
+func readTextConfig(dir string) textConfig {
 	data, err := os.ReadFile(filepath.Join(dir, "config.json"))
 	if err != nil {
-		return 0
-	}
-
-	type layers struct {
-		LayerTypes []string `json:"layer_types"`
+		return textConfig{}
 	}
 	var c struct {
-		layers
-		TextConfig *layers `json:"text_config"`
+		textConfig
+		TextConfig *textConfig `json:"text_config"`
 	}
 	if json.Unmarshal(data, &c) != nil {
-		return 0
+		return textConfig{}
 	}
-
-	types := c.LayerTypes
 	if c.TextConfig != nil && len(c.TextConfig.LayerTypes) > 0 {
-		types = c.TextConfig.LayerTypes
+		return *c.TextConfig
 	}
+	return c.textConfig
+}
 
+// Linear-attention layers keep no KV cache and are not counted.
+func (c textConfig) windowedShare() float64 {
 	var sliding, full int
-	for _, t := range types {
+	for _, t := range c.LayerTypes {
 		switch t {
 		case "sliding_attention":
 			sliding++

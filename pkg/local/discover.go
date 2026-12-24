@@ -187,8 +187,8 @@ func AutoID(name string) string {
 	return "auto-" + name
 }
 
-// DefaultLocal uses original weights for image and speech models. Language
-// models use 4-bit weights and an FP32 KV cache.
+// DefaultLocal keeps fixed layouts intact. Ordinary language models use
+// 4-bit weights and an FP32 KV cache.
 func DefaultLocal(f Found) settings.Local {
 	l := settings.Local{
 		Model:        f.SuggestedModel,
@@ -199,7 +199,10 @@ func DefaultLocal(f Found) settings.Local {
 	if !f.ImageGeneration {
 		l.IdleTimeout = DefaultIdleTimeout
 		if !f.SpeechGeneration && !f.Transcription {
-			l.Bits, l.KVBits = 4, 32
+			l.KVBits = 32
+			if !f.FixedWeights() {
+				l.Bits = 4
+			}
 		}
 	}
 	return l

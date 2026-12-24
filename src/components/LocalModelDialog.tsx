@@ -1,7 +1,11 @@
 import { useEffect, useState } from 'react';
-import { Check, RotateCcw, Trash2 } from 'lucide-react';
-import { api, type Info, type Inspection, type LocalOptions, type Provider } from '../api';
+import { Check, PackagePlus, RotateCcw, ShieldCheck, Trash2 } from 'lucide-react';
+import { api, type Info, type Inspection, type LocalOptions, type PackageAction, type Provider } from '../api';
 import { architectureName, autoContext, estimateMemory, formatBytes, formatContext } from '../format';
+import { runtimeOptions, storedLayout } from '../packaging';
+import { computer } from '../recommend';
+import { MemoryUse, ModelAdvice } from './ModelAdvice';
+import { PackageDialog } from './Packages';
 import { Advanced, Dialog, ErrorText, Field, IconButton, Segmented, Select, Spinner, SwitchField, type Option } from './ui';
 
 const idleChoices: Option<number>[] = [
@@ -14,6 +18,15 @@ const idleChoices: Option<number>[] = [
 
 const shippedWeights = ['muse_glimmer', 'inkling2_loop', 'mistral5_nano'];
 
+function expertCacheChoices(current = 0): Option<number>[] {
+  const choices = [0, 2048, 4096, 8192, 12288, 16384];
+  if (!choices.includes(current)) choices.push(current);
+  return choices.map((value) => ({
+    value,
+    label: value === 0 ? 'Keep all experts on GPU' : value % 1024 ? `${value} MiB` : `${value / 1024} GiB`,
+  }));
+}
+
 function weightsLabel(bits: number, architecture?: string) {
   if (bits === 4) return shippedWeights.includes(architecture ?? '') ? 'As shipped' : '4-bit';
   if (bits === 8) return '8-bit';
@@ -24,42 +37,16 @@ function weightsHint(bits: number, architecture?: string) {
   if (architecture === 'mistral5_nano') {
     return bits === 8 ? 'Packs the dense layers to 8-bit and keeps the MXFP4 experts.' : 'The original BF16 and MXFP4 mix.';
   }
-  if (bits === 4) return shippedWeights.includes(architecture ?? '') ? 'The weights as downloaded.' : 'Smallest and fastest. The default.';
+  if (bits === 4) return shippedWeights.includes(architecture ?? '') ? 'The weights as downloaded.' : 'Uses less memory. The default.';
   if (bits === 8) return 'Closer to the original, about twice the memory of 4-bit.';
   return 'Unpacked source weights. Needs the most memory.';
 }
 
 function backendOptions(info?: Info, current?: string): Option<string>[] {
-  const gpu = info?.backend === 'metal' ? { value: 'metal', label: 'GPU' } : { value: 'cuda', label: 'GPU (CUDA)' };
-  const options = [gpu, { value: 'cpu', label: 'CPU' }];
+  const options = [{ value: 'cpu', label: 'CPU' }];
+  if (info?.gpu) options.unshift({ value: info.gpu.backend, label: info.gpu.backend === 'metal' ? 'GPU' : 'GPU (CUDA)' });
   if (current && !options.some((o) => o.value === current)) options.unshift({ value: current, label: current });
   return options;
-}
-
-/** Estimated share of the same budget the loader uses. */
-function MemoryUse({ bytes, info }: { bytes: number; info?: Info }) {
-  const budget = info?.memory.budget ?? 0;
-  const over = !!budget && bytes > budget;
-  const share = budget ? Math.min(1, bytes / budget) : 0;
-
-  return (
-    <div className="flex flex-col gap-1.5">
-      <div className="flex items-baseline justify-between gap-2 text-xs">
-        <span className={over ? 'font-medium text-warning' : 'text-fg-muted'}>
-          {over ? 'Over budget · loads alone' : 'Estimated memory'}
-        </span>
-        <span className="tabular text-fg-muted">
-          about {formatBytes(bytes)}
-          {budget ? ` of ${formatBytes(budget)} budget` : ''}
-        </span>
-      </div>
-      {budget > 0 && (
-        <div className="h-1 overflow-hidden rounded-full bg-bg-elevated">
-          <div className={`h-full rounded-full ${over ? 'bg-warning' : 'bg-fg-dim'}`} style={{ width: `${share * 100}%` }} />
-        </div>
-      )}
-    </div>
-  );
 }
 
 /** Edit a discovered model or an existing local configuration. */
@@ -67,6 +54,9 @@ export function LocalModelDialog({
   info,
   initial,
   provider,
+  folderName,
+  packageBusy,
+  onPackage,
   onSave,
   onReset,
   onClose,
@@ -74,6 +64,9 @@ export function LocalModelDialog({
   info?: Info;
   initial: LocalOptions;
   provider?: Provider;
+  folderName?: string;
+  packageBusy: boolean;
+  onPackage: (action: PackageAction) => Promise<void>;
   onSave: (p: Provider) => Promise<void>;
   /** A discovered folder returns to defaults. A legacy external entry can be forgotten. */
   onReset?: { remove: boolean; run: () => Promise<void> };
@@ -83,13 +76,18 @@ export function LocalModelDialog({
   const [inspection, setInspection] = useState<Inspection>();
   const [error, setError] = useState<string>();
   const [saving, setSaving] = useState(false);
+  const [creating, setCreating] = useState(false);
 
   const set = (patch: Partial<LocalOptions>) => setOptions((o) => ({ ...o, ...patch }));
 
   useEffect(() => {
     let current = true;
     api.inspect(initial.path)
-      .then((result) => { if (current) setInspection(result); })
+      .then((result) => {
+        if (!current) return;
+        setInspection(result);
+        setOptions((o) => runtimeOptions(result, o));
+      })
       .catch((e) => { if (current) setError(e.message); });
     return () => { current = false; };
   }, [initial.path]);
@@ -120,6 +118,8 @@ export function LocalModelDialog({
   const canSave = !!inspection?.supported && options.model.trim() !== '' && !saving;
 
   const budget = info?.memory.budget;
+  const backend = options.backend ?? info?.backend ?? 'cpu';
+  const pc = computer(info, backend);
   const speech = inspection?.supported && (inspection.speech_generation || inspection.transcription) ? inspection : undefined;
   const language = inspection?.supported && !inspection.image_generation && !speech ? inspection : undefined;
   const auto = language ? autoContext(language, options, budget) : 0;
@@ -131,7 +131,7 @@ export function LocalModelDialog({
         { value: 0, label: `Automatic · ${formatContext(auto)}` },
         ...language.contexts.map((c) => {
           const bytes = estimateMemory(language, options, c.tokens);
-          const fits = !budget || bytes <= budget;
+          const fits = !pc.limit || bytes <= pc.limit;
           return {
             value: c.tokens,
             label: `${formatContext(c.tokens)} · ${formatBytes(bytes)}`,
@@ -147,14 +147,26 @@ export function LocalModelDialog({
   }
 
   const speculative = inspection?.predictor ? !!options.mtp : !!options.assistant;
-  const backend = options.backend ?? info?.backend ?? 'cpu';
-  const device = (
+  if (creating && language && folderName) {
+    return <PackageDialog model={language} source={folderName} backend={backend} info={info} options={options} onStart={onPackage} onBack={() => setCreating(false)} />;
+  }
+
+  const setPrecision = (bits: number, expert_bits = options.expert_bits) => {
+    set({
+      bits, expert_bits,
+      expert_group_size: (expert_bits || bits) === 4 ? options.expert_group_size : undefined,
+    });
+  };
+  const devices = backendOptions(info, options.backend);
+  const device = devices.length > 1 && (
     <Field label="Runs on" group>
       <Segmented
         label="Runs on"
         value={backend}
-        options={backendOptions(info, options.backend)}
-        onChange={(backend) => set(inspection?.image_generation && backend === 'cpu' ? { backend, bits: 0 } : { backend })}
+        options={devices}
+        onChange={(backend) => set(backend === 'cpu'
+          ? { backend, bits: inspection?.image_generation ? 0 : options.bits, mtp: undefined, assistant: undefined, expert_cache_mib: undefined }
+          : { backend })}
       />
     </Field>
   );
@@ -176,9 +188,22 @@ export function LocalModelDialog({
       width="max-w-lg"
       footer={
         <>
+          {folderName && (language?.can_pack || language?.package) && (
+            <button
+              type="button"
+              className="btn btn-secondary mr-auto"
+              disabled={saving || packageBusy}
+              title={packageBusy ? 'Wait for the current operation to finish or pause the download' : undefined}
+              onClick={() => language.package
+                ? run(() => onPackage({ source: folderName, verify: true }))
+                : setCreating(true)}
+            >
+              {language.package ? <><ShieldCheck /> Verify files</> : <><PackagePlus /> Optimize…</>}
+            </button>
+          )}
           {onReset && (
             <IconButton
-              className={onReset.remove ? 'btn-danger mr-auto' : 'btn-ghost mr-auto'}
+              className={onReset.remove ? 'btn-danger mr-auto' : language?.can_pack || language?.package ? 'btn-ghost' : 'btn-ghost mr-auto'}
               label={onReset.remove ? 'Remove' : 'Reset to defaults'}
               disabled={saving}
               onClick={() => run(onReset.run)}
@@ -192,7 +217,7 @@ export function LocalModelDialog({
         </>
       }
     >
-      <div className="flex flex-col gap-4">
+      <div className="flex flex-col gap-3 [@media(max-height:460px)]:gap-1.5">
         {!inspection && !error && !saving && (
           <div className="flex items-center gap-2 text-xs text-fg-dim">
             <Spinner /> Reading the model…
@@ -208,7 +233,9 @@ export function LocalModelDialog({
         {inspection?.supported && (
           <Field
             label="Name"
-            hint={`${architectureName(arch)}${inspection.vision ? ' with vision' : ''}. Apps use this name to pick the model.`}
+            hint={<span className="[@media(max-height:460px)]:hidden">
+              {architectureName(arch)}{inspection.vision && ' with vision'}. Apps use this name to pick the model.
+            </span>}
           >
             <input className="input" value={options.model} onChange={(e) => set({ model: e.target.value })} spellCheck={false} />
           </Field>
@@ -217,19 +244,21 @@ export function LocalModelDialog({
         {inspection?.supported && inspection.image_generation && (
           <>
             <p className="hint">Generates images from text. Wingman releases the model after each request.</p>
-            {device}
-            {backend !== 'cpu' && (
-              <Field label="Diffusion weights" hint="Lower precision uses less GPU memory and can change the image." group>
-                <Segmented
-                  label="Diffusion weights"
-                  value={options.bits}
-                  options={inspection.bits.map((b) => ({ value: b, label: weightsLabel(b) }))}
-                  onChange={(bits) => set({ bits })}
-                />
-              </Field>
-            )}
-            {memory > 0 && <MemoryUse bytes={memory} info={info} />}
-            {folder}
+            <ModelAdvice model={inspection} options={options} info={info} bytes={memory} onUse={set} />
+            <Advanced>
+              {device}
+              {backend !== 'cpu' && (
+                <Field label="Diffusion weights" hint="Lower precision uses less GPU memory and can change the image." group>
+                  <Segmented
+                    label="Diffusion weights"
+                    value={options.bits}
+                    options={inspection.bits.map((b) => ({ value: b, label: weightsLabel(b) }))}
+                    onChange={(bits) => set({ bits })}
+                  />
+                </Field>
+              )}
+              {folder}
+            </Advanced>
           </>
         )}
 
@@ -245,7 +274,7 @@ export function LocalModelDialog({
               {device}
               {idle}
             </div>
-            <MemoryUse bytes={memory} info={info} />
+            <MemoryUse bytes={memory} pc={pc} />
             {folder}
           </>
         )}
@@ -259,22 +288,32 @@ export function LocalModelDialog({
               {idle}
             </div>
 
-            <MemoryUse bytes={memory} info={info} />
-
-            <p className="-mt-2 hint">
-              Coding agents need 64K or more. Automatic picks the longest context the model supports that fits in
-              memory.
-            </p>
+            <ModelAdvice model={language} options={options} info={info} bytes={memory} onUse={set} />
 
             <Advanced>
+              {(language.package || language.modelopt_nvfp4) && <StoredWeights model={language} />}
               {language.bits.length > 1 && (
-                <Field label="Weights" hint={weightsHint(options.bits, arch)} group>
+                <Field label={language.experts4 ? 'Dense weights' : 'Weights'} hint={language.experts4 ? undefined : weightsHint(options.bits, arch)} group>
                   <Segmented
-                    label="Weights"
+                    label={language.experts4 ? 'Dense weights' : 'Weights'}
                     value={options.bits}
                     options={language.bits.map((b) => ({ value: b, label: weightsLabel(b, arch) }))}
-                    onChange={(bits) => set({ bits })}
+                    onChange={(bits) => setPrecision(bits)}
                   />
+                </Field>
+              )}
+              {language.experts4 && (
+                <Field label="Routed experts" hint="Keep the experts smaller while using higher precision in the dense layers." group>
+                  <Segmented label="Routed experts" value={options.expert_bits ?? 0}
+                    options={[{ value: 0, label: 'Match dense' }, { value: 4, label: '4-bit' }, { value: 8, label: '8-bit' }]}
+                    onChange={(bits) => setPrecision(options.bits, bits)} />
+                </Field>
+              )}
+              {!!language.group_savings && (options.expert_bits || options.bits) === 4 && (
+                <Field label="Expert group size" hint={`Groups of 64 save about ${formatBytes(language.group_savings)} of memory. Changing groups creates a separate weight cache.`} group>
+                  <Segmented label="Expert group size" value={options.expert_group_size || 32}
+                    options={[{ value: 32, label: '32 · finer' }, { value: 64, label: '64 · smaller' }]}
+                    onChange={(expert_group_size) => set({ expert_group_size })} />
                 </Field>
               )}
 
@@ -297,7 +336,17 @@ export function LocalModelDialog({
 
               {device}
 
-              {(language.predictor || language.assistant) && (
+              {language.routed && backend !== 'cpu' && (
+                <Field label="GPU expert cache" hint={
+                  options.expert_cache_mib
+                    ? 'Wingman loads experts on demand. This can slow generation. Memory estimates still count all weights.'
+                    : 'Limit GPU memory for experts when the model is too large to keep on the GPU.'
+                }>
+                  <Select value={options.expert_cache_mib ?? 0} options={expertCacheChoices(options.expert_cache_mib)}
+                    onChange={(expert_cache_mib) => set({ expert_cache_mib })} />
+                </Field>
+              )}
+              {backend !== 'cpu' && (language.predictor || language.assistant) && (
                 <SwitchField
                   label="Speculative decoding"
                   hint={
@@ -320,5 +369,25 @@ export function LocalModelDialog({
         )}
       </div>
     </Dialog>
+  );
+}
+
+function StoredWeights({ model }: { model: Inspection }) {
+  const p = model.package;
+  const table = p?.table || (model.modelopt_nvfp4 && model.table_bytes ? 'fp8' : '');
+  return (
+    <div className="card flex flex-col gap-1 px-3 py-2 text-xs">
+      <div className="flex flex-wrap items-baseline justify-between gap-1">
+        <strong className="font-semibold">{p ? 'Wingman package' : 'NVIDIA Model Optimizer'}</strong>
+        <span className="text-fg-muted">{storedLayout(model)}</span>
+      </div>
+      <span className="hint">
+        {formatBytes(model.weight_bytes[0])} decoder
+        {!!p?.expert_group_size && ` · Groups of ${p.expert_group_size}`}
+        {table && ` · ${formatBytes(model.table_bytes)} ${table.toUpperCase()} table on disk`}
+      </span>
+      {!!p?.int8_groups?.length && <span className="hint">INT8 layers · {p.int8_groups.join(', ')}</span>}
+      {p && <span className="hint selectable truncate" title={p.revision || p.source}>From {p.source}{p.revision && ` · ${p.revision.slice(0, 10)}`}</span>}
+    </div>
   );
 }

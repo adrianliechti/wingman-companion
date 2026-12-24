@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { ChevronRight, Plus, RefreshCw } from 'lucide-react';
 import {
   api,
@@ -16,6 +16,9 @@ import {
 } from '../api';
 import { LocalModelDialog } from '../components/LocalModelDialog';
 import { DownloadList, useDownloads } from '../components/Downloads';
+import { PackageProgress, usePackages } from '../components/Packages';
+import { storedLayout } from '../packaging';
+import { computer } from '../recommend';
 import { RemoteProviderDialog } from '../components/RemoteProviderDialog';
 import { Dialog, ErrorText, Group, IconButton, MemoryEstimate, Menu, Spinner } from '../components/ui';
 import { architectureName, effectiveContext, estimateMemory, formatContext, formatIdle, shortPath } from '../format';
@@ -24,7 +27,7 @@ import type { Live } from '../live';
 type Editing =
   | { kind: 'downloads' }
   | { kind: 'remote'; type: RemoteType; id?: string }
-  | { kind: 'local'; provider?: Provider; initial: LocalOptions; external: boolean };
+  | { kind: 'local'; provider?: Provider; initial: LocalOptions; folderName?: string };
 
 /** Local models and cloud providers. */
 export function ModelsView({ info, live }: { info?: Info; live: Live }) {
@@ -34,7 +37,14 @@ export function ModelsView({ info, live }: { info?: Info; live: Live }) {
   const [editing, setEditing] = useState<Editing>();
   const [rescanning, setRescanning] = useState(false);
   const downloads = useDownloads(editing?.kind === 'downloads');
+  const jobs = usePackages();
+  const list = useRef<HTMLDivElement>(null);
   const folder = shortPath(discovered?.dir ?? info?.models_dir ?? '', info);
+
+  // The source row may be far below the progress and cancellation controls.
+  useEffect(() => {
+    if (jobs.job?.id) list.current?.scrollTo({ top: 0 });
+  }, [jobs.job?.id]);
 
   // Status changes when a provider refreshes or a new local folder appears.
   useEffect(() => {
@@ -96,13 +106,14 @@ export function ModelsView({ info, live }: { info?: Info; live: Live }) {
         <h1 className="app-toolbar-title">Models</h1>
       </header>
 
-      <div className="flex-1 overflow-y-auto px-5 pb-6">
+      <div className="flex-1 overflow-y-auto px-5 pb-6" ref={list}>
         {!settings ? (
           error ? <ErrorText>{error}</ErrorText> : <Spinner />
         ) : (
           <div className="flex max-w-2xl flex-col gap-4">
             <ErrorText>{error}</ErrorText>
 
+            <PackageProgress jobs={jobs} />
             <LocalModels
               info={info}
               settings={settings}
@@ -166,7 +177,7 @@ export function ModelsView({ info, live }: { info?: Info; live: Live }) {
 
       {editing?.kind === 'downloads' && (
         <Dialog title="Download models" width="max-w-lg" onClose={close}>
-          <DownloadList downloads={downloads} folder={folder} />
+          <DownloadList downloads={downloads} folder={folder} info={info} free={discovered?.free_bytes} packaging={jobs.active || jobs.busy} />
         </Dialog>
       )}
 
@@ -175,6 +186,12 @@ export function ModelsView({ info, live }: { info?: Info; live: Live }) {
           info={info}
           initial={editing.initial}
           provider={editing.provider}
+          folderName={editing.folderName}
+          packageBusy={jobs.active || jobs.busy || !!downloads.active || downloads.busy}
+          onPackage={async (action) => {
+            await jobs.start(action);
+            close();
+          }}
           onClose={close}
           onSave={async (p) => {
             await upsert(p);
@@ -182,7 +199,7 @@ export function ModelsView({ info, live }: { info?: Info; live: Live }) {
           }}
           onReset={
             editing.provider
-              ? { remove: editing.external, run: closing(() => remove(editing.provider!.id)) }
+              ? { remove: !editing.folderName, run: closing(() => remove(editing.provider!.id)) }
               : undefined
           }
         />
@@ -264,6 +281,10 @@ function summary(l: LocalOptions, found?: Discovered, info?: Info, served?: Gate
     return [...parts, 'Image generation', l.bits ? `${l.bits}-bit` : 'Original weights'].join(' · ');
   }
   if (found?.vision || served?.vision) parts.push('Vision');
+  if (found?.package || found?.modelopt_nvfp4) parts.push(storedLayout(found));
+  else if (found?.experts4 && l.expert_bits && l.expert_bits !== l.bits) {
+    parts.push(`${l.bits ? `INT${l.bits}` : 'Original'} · INT${l.expert_bits} experts`);
+  }
   if (found?.speech_generation || served?.type === 'synthesizer') parts.push('Text to speech');
   if (found?.transcription || served?.type === 'transcriber') parts.push('Speech to text');
   if (found?.contexts?.length) {
@@ -378,6 +399,7 @@ function LocalModels({
           );
           // A folder outside the manager may still have a memory estimate.
           const budget = info?.memory.budget;
+          const pc = computer(info, options.backend || info?.backend || 'cpu');
           const bytes = status?.memory_bytes ?? (found?.supported
             ? estimateMemory(found, options, effectiveContext(found, options, budget))
             : undefined);
@@ -389,11 +411,13 @@ function LocalModels({
             <Row
               key={key}
               title={model}
-              badge={badge}
-              detail={<MemoryEstimate bytes={bytes} budget={budget} />}
+              badge={<>{badge}{found?.package &&
+                <span className="shrink-0 rounded bg-bg-elevated px-1.5 py-0.5 text-[11px] font-medium text-fg-muted">Package</span>}
+              </>}
+              detail={<MemoryEstimate bytes={bytes} budget={pc.limit || budget} target={pc.target} />}
               subtitle={subtitle}
               dimmed={provider?.disabled || taken}
-              onOpen={() => onOpen({ kind: 'local', provider, initial: options, external: !found })}
+              onOpen={() => onOpen({ kind: 'local', provider, initial: options, folderName: found?.name })}
             />
           );
         })}

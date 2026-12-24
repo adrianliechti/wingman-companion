@@ -8,6 +8,8 @@ export interface LocalOptions {
   backend?: string;
   bits: number;
   expert_bits?: number;
+  expert_group_size?: number;
+  expert_cache_mib?: number;
   kv_bits?: number;
   context?: number;
   mtp?: boolean;
@@ -124,6 +126,23 @@ export interface Inspection {
   suggested_model: string;
   assistant?: string;
   predictor: boolean;
+  package?: {
+    id: string;
+    source: string;
+    revision?: string;
+    bits: number;
+    expert_bits?: number;
+    expert_group_size?: number;
+    int8_groups?: string[];
+    table?: string;
+  };
+  modelopt_nvfp4?: boolean;
+  can_pack?: boolean;
+  routed?: boolean;
+  payload_bytes?: number;
+  table_bytes?: number;
+  experts4?: Record<string, number>;
+  group_savings?: number;
   bits: number[];
   context_limit?: number;
   /** Resident weights by bits option. */
@@ -144,6 +163,7 @@ export interface Discovered extends Inspection {
 
 export interface DiscoveredList {
   dir: string;
+  free_bytes?: number;
   models: Discovered[];
   /** Existing provider IDs outside the scanned directory. */
   external: string[];
@@ -152,9 +172,47 @@ export interface DiscoveredList {
 export interface DownloadModel {
   id: string;
   repo: string;
+  weight_bytes?: number;
+  gpu_weight_bytes?: number;
   size: number;
   bytes: number;
   state: 'available' | 'downloading' | 'paused' | 'failed' | 'installed' | 'external' | 'blocked';
+  error?: string;
+}
+
+export interface PackRequest {
+  source: string;
+  name: string;
+  profile: 'uniform' | 'balanced' | 'auto';
+  bits: number;
+  expert_bits?: number;
+  expert_group_size?: number;
+  table?: 'int4' | 'fp8' | 'bf16';
+  calibration?: string;
+  budget_mib?: number;
+  backend?: string;
+}
+
+export interface PackPlan {
+  source_bytes: number;
+  output_bytes: number;
+  weight_bytes: number;
+  table_bytes: number;
+  free_bytes: number;
+  reference_bytes?: number;
+  max_output_bytes?: number;
+}
+
+export type PackageAction = PackRequest | { source: string; verify: true };
+
+export interface PackageJob {
+  id: string;
+  name: string;
+  state: '' | 'preparing' | 'waiting' | 'calibrating' | 'writing' | 'verifying' | 'cancelling' | 'complete' | 'cancelled' | 'failed';
+  verify?: boolean;
+  written?: number;
+  total?: number;
+  output_bytes?: number;
   error?: string;
 }
 
@@ -162,6 +220,8 @@ export interface Info {
   settings_path: string;
   models_dir: string;
   backend: string;
+  /** Metal working set or CUDA device capacity. CPU builds have no GPU. */
+  gpu?: { backend: 'metal' | 'cuda'; name?: string; memory?: number } | null;
   /** Physical memory and the share local models may use. */
   memory: { total: number; budget: number };
 }
@@ -206,6 +266,11 @@ export const api = {
   inspect: (path: string) => request<Inspection>('POST', '/api/local/inspect', { path }),
   discovered: () => request<DiscoveredList>('GET', '/api/local/discovered'),
   rescan: () => request<DiscoveredList>('POST', '/api/local/rescan'),
+  previewPackage: (plan: PackRequest, signal?: AbortSignal) =>
+    request<PackPlan>('POST', '/api/local/package/preview', plan, signal),
+  startPackage: (action: PackageAction) => request<PackageJob>('POST', '/api/local/package', action),
+  packageStatus: () => request<PackageJob>('GET', '/api/local/package'),
+  cancelPackage: (id: string) => request<PackageJob>('DELETE', `/api/local/package/${encodeURIComponent(id)}`),
   downloads: () => request<DownloadModel[]>('GET', '/api/local/downloads'),
   download: (id: string, pause: boolean) =>
     request<DownloadModel[]>(pause ? 'DELETE' : 'POST', `/api/local/downloads/${encodeURIComponent(id)}`),

@@ -98,13 +98,13 @@ func TestWindowedShare(t *testing.T) {
 	dir := t.TempDir()
 	config := `{"text_config":{"layer_types":["sliding_attention","sliding_attention","sliding_attention","full_attention"]}}`
 	os.WriteFile(filepath.Join(dir, "config.json"), []byte(config), 0o644)
-	if got := windowedShare(dir); got != 0.75 {
+	if got := readTextConfig(dir).windowedShare(); got != 0.75 {
 		t.Fatalf("share = %v", got)
 	}
 
 	config = `{"layer_types":["linear_attention","linear_attention","linear_attention","full_attention"]}`
 	os.WriteFile(filepath.Join(dir, "config.json"), []byte(config), 0o644)
-	if got := windowedShare(dir); got != 0 {
+	if got := readTextConfig(dir).windowedShare(); got != 0 {
 		t.Fatalf("linear share = %v", got)
 	}
 }
@@ -140,5 +140,41 @@ func TestEstimateIncludesOptions(t *testing.T) {
 	}
 	if _, b := (*Inspection)(nil).Estimate(opts, 18e9); b != 0 {
 		t.Fatalf("estimate without inspection = %d", b)
+	}
+}
+
+func TestRoutedMemory(t *testing.T) {
+	i := &Inspection{
+		Supported: true, Bits: []int{4, 8, 0},
+		WeightBytes: map[int]int64{4: 22175830528, 8: 39595037184, 0: 72685606392},
+		Experts4:    map[int]int64{0: 25790000000, 4: 22175830528, 8: 23488909824}, GroupSavings: 2013265920,
+		Contexts: []ContextSize{
+			{Tokens: 32768, KVBytes: map[int]int64{32: 1320000000}},
+			{Tokens: 65536, KVBytes: map[int]int64{32: 2640000000}},
+		},
+	}
+	for _, tc := range []struct {
+		opts    settings.Local
+		weights int64
+	}{
+		{settings.Local{Bits: 4}, 22175830528},
+		{settings.Local{Bits: 4, ExpertGroupSize: 64}, 20162564608},
+		{settings.Local{Bits: 8, ExpertBits: 4}, 23488909824},
+		{settings.Local{Bits: 8, ExpertBits: 4, ExpertGroupSize: 64}, 21475643904},
+		{settings.Local{Bits: 4, ExpertBits: 8}, 22175830528 + 39595037184 - 23488909824},
+		{settings.Local{Bits: 0, ExpertBits: 4}, 25790000000},
+		{settings.Local{Bits: 0}, 72685606392},
+	} {
+		if got := i.MemoryBytes(tc.opts, 32768); got != tc.weights+1320000000 {
+			t.Errorf("options %+v estimated %d", tc.opts, got)
+		}
+	}
+	opt := settings.Local{Bits: 8, ExpertBits: 4}
+	if n := i.AutoContext(opt, 25e9); n != 32768 {
+		t.Fatal(n)
+	}
+	opt.ExpertGroupSize = 64
+	if n := i.AutoContext(opt, 25e9); n != 65536 {
+		t.Fatal(n)
 	}
 }
