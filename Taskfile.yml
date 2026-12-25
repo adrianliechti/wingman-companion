@@ -23,7 +23,7 @@ tasks:
       - npm run build
 
   setup:signing:
-    desc: Create a reusable Wingman Companion development identity in the macOS Keychain
+    desc: Create a reusable Wingman Companion signing identity in the macOS Keychain
     platforms: [darwin]
     cmds:
       - ./scripts/sign-macos.sh --setup
@@ -79,7 +79,7 @@ tasks:
     aliases: [release:app]
     desc: Publish the tagged release, Homebrew cask and Scoop package from macOS
     cmds:
-      - goreleaser release --clean
+      - goreleaser release --clean {{.CLI_ARGS}}
 
   install:
     desc: Build and install the desktop app (macOS /Applications, Windows Start Menu), then start it

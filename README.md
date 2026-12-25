@@ -64,8 +64,8 @@ Install Go 1.27.5 or later, Node.js with built-in TypeScript support and
 Go downloads Wingman, the engine, its server module and go-shell at the
 versions pinned in [go.mod](go.mod). Only this repository needs to be cloned.
 
-On macOS, run `task setup:signing` once to create **Wingman Companion Local
-Development** in your Keychain. Local builds and snapshots reuse this key so
+On macOS, run `task setup:signing` once to create **Wingman Companion**
+in your Keychain. Local builds and snapshots reuse this key so
 macOS can recognize Wingman across rebuilds. macOS may ask you to grant
 screen recording or microphone access again when you first switch identities.
 You can also set `WINGMAN_MACOS_IDENTITY` to a signing certificate's
@@ -482,7 +482,8 @@ task release:snapshot  # build, verify and render both manifests locally
 
 The ZIPs, SHA-256 checksums, `Casks/wingman-companion.rb` and
 `wingman-companion.json` go into `app/build/release/`. Snapshots use local
-signing and require no GitHub token.
+signing and require no GitHub token. To test release signing on a clean
+tag without uploading anything, run `task release -- --skip=publish,announce`.
 
 To publish from a clean, tagged checkout (for example `v1.2.3`), set
 `GITHUB_TOKEN` with write access to `adrianliechti/wingman-companion`,
@@ -490,8 +491,9 @@ To publish from a clean, tagged checkout (for example `v1.2.3`), set
 `task release` to upload the archives and checksums to GitHub Releases
 and update both package repositories.
 
-Release builds always use the certificate pinned in
-`scripts/macos-release-identity`, regardless of local signing settings. The
-corresponding private key must be in the release Mac's Keychain. The
+Release builds always use the **Wingman Companion** certificate pinned in
+`scripts/macos-release-identity`, regardless of local signing settings.
+On another release Mac, import that certificate and its private key.
+Running `task setup:signing` there creates a different fingerprint. The
 publisher verifies the signature and bundle ID inside the ZIP before
 updating the cask. The app is not notarized by Apple.
