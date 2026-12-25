@@ -4,6 +4,7 @@ import { Check, FileAudio, Mic, X } from 'lucide-react';
 import { api, type GatewayModel } from '../api';
 import { isAudioFile, recordingWav } from '../audio';
 import { formatCountdown } from '../format';
+import { modelName } from '../models';
 import { useNow } from '../live';
 import { ErrorText, IconButton, Spinner } from './ui';
 
@@ -170,7 +171,7 @@ export function TranscriptionStatus({ job }: { job: ReturnType<typeof useTranscr
                 input.phase === 'opening' ? 'Preparing microphone…' :
                 input.phase === 'stopping' ? 'Finishing recording…' : 'Transcribing…'}
               <span className="hint truncate">
-                {model.kind === 'remote' ? `Audio goes to ${model.provider} · ${model.id}` : `On this device · ${model.id}`}
+                {model.kind === 'remote' ? `Audio goes to ${model.provider}` : 'On this device'} · {modelName(model.id)}
               </span>
             </div>
           </div>

@@ -12,6 +12,8 @@ OpenAI, Anthropic and Gemini compatible API, like Ollama or LM Studio.
   also ask about images with a vision model or generate images. Use
   **Settings…** (⌘, on macOS) to open or focus the shared settings window
   while keeping your chats open.
+- **[Quick Entry](#quick-entry)** opens a small prompt over the current app.
+  Select a screen area to include a screenshot, then send to a new Chat.
 - **Cloud providers** (OpenAI, Anthropic, Gemini) connect with an API key.
   Wingman uses the newest stable release available to the key for each
   supported family. It skips `latest` aliases, dated snapshots and previews.
@@ -62,6 +64,13 @@ Install Go 1.27.5 or later, Node.js with built-in TypeScript support and
 Go downloads Wingman, the engine, its server module and go-shell at the
 versions pinned in [go.mod](go.mod). Only this repository needs to be cloned.
 
+On macOS, run `task setup:signing` once to create **Wingman Companion Local
+Development** in your Keychain. Local builds and snapshots reuse this key so
+macOS can recognize Wingman across rebuilds. macOS may ask you to grant
+screen recording or microphone access again when you first switch identities.
+You can also set `WINGMAN_MACOS_IDENTITY` to a signing certificate's
+40-character fingerprint. Without either, local builds use ad hoc signing.
+
 ```sh
 task run      # build the UI and Wingman.app, then start it (logs in this terminal)
 task install  # install to /Applications (Windows: Start Menu) and start it
@@ -94,6 +103,41 @@ and select a transcription model before sending audio.
 **General** shows each WebSocket session as one request with token counts
 when the provider reports them. Chat uses the file and speech endpoints below.
 
+## Quick Entry
+
+Open **Settings → Desktop** and click **Try Quick Entry**, or choose
+**Quick Entry…** from the Wingman menu. For keyboard access from any app,
+turn on **Global shortcut**. It starts off. The default is **⌥ Space** on
+macOS and **Ctrl + Alt + Space** on Windows. Click the displayed shortcut
+and press a new combination to change it. If another app has that shortcut,
+the previous one stays active. Wingman must be running.
+
+Choose a model at the top of the prompt. **Enter** sends the message to a
+new Chat. **Shift + Enter** adds a line. **Esc** hides the prompt and keeps
+the draft until you send it or quit Wingman.
+
+Choose **Select area** to hide the prompt and drag a rectangle over the
+screen. **Esc** cancels the selection. On macOS, allow Wingman under
+**System Settings → Privacy & Security → Screen & System Audio Recording**
+if prompted. You can replace the area or remove it with **×** before sending.
+If a replacement fails or you cancel the selection, the previous image stays
+attached. If Chat fails to open, the draft stays in Quick Entry.
+Use a local model that supports images to keep the screenshot on your device.
+Sending with a cloud model shares the screenshot with the named provider.
+
+Wingman saves the shortcut in `$WINGMAN_HOME/quick-entry.json`. The file
+contains only the key combination and whether it is enabled.
+
+Quick Entry and new Chat windows share the last chat model. An open draft
+keeps its own selection. Choosing an image or speech tool in Chat leaves
+the last chat model available to Quick Entry. The picker groups models by
+provider and displays readable names. API requests still use the model IDs.
+
+Wingman saves model choices, voice, aspect ratio and resolution in
+`$WINGMAN_HOME/preferences.json`. The UI reads these with `GET /api/preferences`
+and sends only changed fields with `PATCH /api/preferences`. This file
+contains no prompts, screenshots or provider keys.
+
 ## Speech in Chat
 
 In **Models**, click **+** beside **Local models** and find **Speech**.
@@ -113,7 +157,7 @@ selected reply.
   receives the text only. Press Escape to discard a recording. After ten
   minutes, recording stops and waits for you to transcribe or discard it.
 - Click **Read aloud** below a completed reply to listen, pause or save a WAV.
-- Choose **Transcribe audio** or **Generate speech** in the model picker to
+- Choose a transcription or speech model in the model picker to
   work without a chat model. The two tools share editable text, so you can
   correct a transcript and read it back. Save a transcript as a text file.
   Switching back to chat restores your conversation and draft.
@@ -147,13 +191,23 @@ minute in the `voice` field. Use a recording you have permission to use.
 
 ## Images in Chat
 
-Open **Chat…** in the menu bar. In the model picker, **Vision** marks local
-models that can read images. Attach, paste or drop one or more PNG, JPEG or
+Open **Chat…** in the menu bar and choose a model that can read images.
+Attach, paste or drop one or more PNG, JPEG or
 GIF files into the composer. Local models read the first frame of a GIF.
 Follow-up messages include the images in the conversation. Switching to a
 cloud model and sending a message shares that history with the provider.
 
-Under **Generate images**, choose an image model, describe the image and
+Click **×** on a screenshot or attachment in Chat to leave it out of future
+requests. If a reply is in progress, stop it first. When switching to a
+cloud or text-only model, **Remove chat images** clears all images from
+the conversation. The questions and replies stay visible. Removing an image
+cannot recall data already sent to a provider.
+
+If the model rejects a message before replying, Chat keeps it out of
+follow-ups. Remove a rejected image and choose **Retry** to send the text
+alone, or choose **Edit** to change the prompt or model.
+
+Choose an image model in Chat, describe the image and
 select the aspect ratio. Each prompt runs independently. Save the result
 from the message or switch back to a chat model to resume your conversation.
 Both kinds of requests appear in **General**.
@@ -427,8 +481,8 @@ task release:snapshot  # build, verify and render both manifests locally
 ```
 
 The ZIPs, SHA-256 checksums, `Casks/wingman-companion.rb` and
-`wingman-companion.json` go into `app/build/release/`. A snapshot uses
-ad hoc signing and requires no GitHub token.
+`wingman-companion.json` go into `app/build/release/`. Snapshots use local
+signing and require no GitHub token.
 
 To publish from a clean, tagged checkout (for example `v1.2.3`), set
 `GITHUB_TOKEN` with write access to `adrianliechti/wingman-companion`,
@@ -436,8 +490,8 @@ To publish from a clean, tagged checkout (for example `v1.2.3`), set
 `task release` to upload the archives and checksums to GitHub Releases
 and update both package repositories.
 
-Release builds use the same self-signed identity as Wingman Agent.
-`scripts/macos-release-identity` contains its public fingerprint. The
+Release builds always use the certificate pinned in
+`scripts/macos-release-identity`, regardless of local signing settings. The
 corresponding private key must be in the release Mac's Keychain. The
 publisher verifies the signature and bundle ID inside the ZIP before
 updating the cask. The app is not notarized by Apple.

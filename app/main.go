@@ -16,15 +16,22 @@ import (
 //go:embed trayicon.png
 var trayIcon []byte
 
+// Only Chat uses the microphone. ShowWindow should only find Settings.
+func newChat(params map[string]string) error {
+	_, err := shell.NewWindow(shell.WindowOptions{
+		Params:     params,
+		Auxiliary:  true,
+		Microphone: true,
+	})
+	return err
+}
+
 func main() {
 	a, err := app.Start(app.Options{
 		UI:         companion.DistFS,
 		ShowWindow: shell.ShowWindow,
-		// Chats open independently. ShowWindow should only find Settings.
-		NewWindow: func(params map[string]string) error {
-			return shell.OpenWindow(shell.WindowOptions{Params: params, Auxiliary: true})
-		},
-		Quit: shell.Quit,
+		NewWindow:  newChat,
+		Quit:       shell.Quit,
 	})
 
 	if err != nil {
@@ -33,16 +40,13 @@ func main() {
 
 	err = shell.Run(shell.Options{
 		Title:   "Wingman",
-		Handler: a.UI,
+		Handler: desktopUI(a),
 
 		Width:  760,
 		Height: 540,
 
 		MinWidth:  640,
 		MinHeight: 420,
-
-		// Capture starts only when the user presses the microphone in Chat.
-		Microphone: true,
 
 		// Start in the menu bar; the popover, or opening the app again,
 		// shows the window.
@@ -59,6 +63,7 @@ func main() {
 			{Separator: true},
 			{Title: "General", Command: "general", Key: "1"},
 			{Title: "Models", Command: "models", Key: "2"},
+			{Title: "Desktop", Command: "desktop", Key: "3"},
 			{Separator: true},
 		},
 

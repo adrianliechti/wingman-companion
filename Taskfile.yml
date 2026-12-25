@@ -22,11 +22,19 @@ tasks:
       - npm install
       - npm run build
 
+  setup:signing:
+    desc: Create a reusable Wingman Companion development identity in the macOS Keychain
+    platforms: [darwin]
+    cmds:
+      - ./scripts/sign-macos.sh --setup
+
   build:app:
     desc: Build the desktop app for this platform (Wingman.app / Wingman.exe) from app/appicon.png
     deps: [build:ui]
     cmds:
       - go tool appbundle -name Wingman -id com.adrianliechti.wingman -description "Wingman - Local and cloud models behind one API" -company "Adrian Liechti" -copyright "© Adrian Liechti" -minos 26.0 -microphone "Record speech in Chat to transcribe it with your selected model." -package ./app
+      - cmd: ./scripts/sign-macos.sh app/build/bin/Wingman.app
+        platforms: [darwin]
 
   run:
     desc: Build and start the desktop app with web inspection enabled (logs stay in this terminal)
@@ -87,6 +95,11 @@ tasks:
       APP: /Applications/Wingman.app
     cmds:
       - codesign --verify --strict app/build/bin/Wingman.app
+      - |
+        if [ -L "{{.APP}}" ]; then
+          echo "Cannot install over symbolic link {{.APP}}" >&2
+          exit 1
+        fi
       # Quit a running copy first: it saves usage and unloads models on the way out.
       - |
         process="^{{.APP}}/Contents/MacOS/Wingman( |$)"
@@ -100,8 +113,7 @@ tasks:
             exit 1
           fi
         fi
-      - rm -rf "{{.APP}}"
-      - cp -R app/build/bin/Wingman.app "{{.APP}}"
+      - rsync -a --checksum --delete-after app/build/bin/Wingman.app/ "{{.APP}}/"
       - codesign --verify --strict "{{.APP}}"
       - open "{{.APP}}"
 

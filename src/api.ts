@@ -110,7 +110,29 @@ export interface UsageRow {
 }
 
 /** The window's views. */
-export type View = 'models' | 'general';
+export type View = 'models' | 'general' | 'desktop';
+
+export interface Shortcut {
+  enabled: boolean;
+  shortcut: string;
+  error?: string;
+}
+
+export interface QuickMessage {
+  model: GatewayModel;
+  text: string;
+  image?: string;
+}
+
+export interface Preferences {
+  chat_model?: GatewayModel | null;
+  tool_model?: GatewayModel | null;
+  transcriber?: GatewayModel | null;
+  synthesizer?: GatewayModel | null;
+  voice?: string | null;
+  aspect?: string | null;
+  resolution?: string | null;
+}
 
 export interface Inspection {
   path: string;
@@ -244,6 +266,7 @@ async function request<T>(method: string, path: string, body?: unknown, signal?:
   const res = await checked(await fetch(path, {
     method,
     signal,
+    keepalive: method === 'PATCH',
     headers: body === undefined ? undefined : { 'Content-Type': 'application/json' },
     body: body === undefined ? undefined : JSON.stringify(body),
   }));
@@ -328,6 +351,16 @@ export const api = {
   /** Brings the app's window to the front on a view, opening one if needed;
    * 'chat' opens a chat window of its own. */
   showWindow: (view: View | 'chat') => request<void>('POST', '/api/window', { view }),
+  preferences: () => request<Preferences>('GET', '/api/preferences'),
+  updatePreferences: (changes: Preferences) => request<Preferences>('PATCH', '/api/preferences', changes),
+  shortcut: () => request<Shortcut>('GET', '/api/quick-entry/shortcut'),
+  saveShortcut: ({ enabled, shortcut }: Shortcut) =>
+    request<Shortcut>('PUT', '/api/quick-entry/shortcut', { enabled, shortcut }),
+  showQuickEntry: () => request<void>('POST', '/api/quick-entry/show'),
+  hideQuickEntry: () => request<void>('POST', '/api/quick-entry/hide'),
+  captureRegion: () => request<string | undefined>('POST', '/api/quick-entry/capture'),
+  openChat: (message: QuickMessage) => request<void>('POST', '/api/quick-entry/chat', message),
+  takeMessage: (id: string) => request<QuickMessage>('POST', `/api/quick-entry/chat/${encodeURIComponent(id)}`),
   quit: () => request<void>('POST', '/api/quit'),
 };
 

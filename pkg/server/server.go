@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"log/slog"
 	"net/http"
@@ -72,6 +73,8 @@ func New(opts Options) *Server {
 	s.mux.HandleFunc("GET /api/info", s.handleInfo)
 	s.mux.HandleFunc("GET /api/settings", s.handleGetSettings)
 	s.mux.HandleFunc("PUT /api/settings", s.handlePutSettings)
+	s.mux.HandleFunc("GET /api/preferences", s.handlePreferences)
+	s.mux.HandleFunc("PATCH /api/preferences", s.handlePreferences)
 	s.mux.HandleFunc("POST /api/catalog", s.handleCatalog)
 	s.mux.HandleFunc("POST /api/local/inspect", s.handleInspect)
 	s.mux.HandleFunc("GET /api/local/discovered", s.handleDiscovered)
@@ -153,6 +156,31 @@ func hint(token string) string {
 
 func (s *Server) handleGetSettings(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, view(s.opts.Settings.Get()))
+}
+
+func (s *Server) handlePreferences(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	var prefs settings.Preferences
+	var err error
+	if r.Method == http.MethodPatch {
+		patch, readErr := io.ReadAll(http.MaxBytesReader(w, r.Body, 8<<10))
+		if readErr != nil {
+			writeError(w, http.StatusBadRequest, settings.ErrInvalidPreferences)
+			return
+		}
+		prefs, err = s.opts.Settings.PatchPreferences(patch)
+	} else {
+		prefs, err = s.opts.Settings.Preferences()
+	}
+	if errors.Is(err, settings.ErrInvalidPreferences) {
+		writeError(w, http.StatusBadRequest, err)
+		return
+	}
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, errors.New("Could not access UI preferences."))
+		return
+	}
+	writeJSON(w, prefs)
 }
 
 // RefreshCatalogs updates enabled accounts independently. Never log
@@ -450,7 +478,7 @@ func (s *Server) handleUsage(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, s.opts.Activity.Usage.Since(min(max(days, 1), activity.UsageDays)))
 }
 
-// Each chat opens separately. General and Models share a Settings
+// Each chat opens separately. The other views share a Settings
 // window, which gets the requested view by URL on open or by event on reuse.
 func (s *Server) handleWindow(w http.ResponseWriter, r *http.Request) {
 	var req struct {
@@ -463,7 +491,7 @@ func (s *Server) handleWindow(w http.ResponseWriter, r *http.Request) {
 	switch req.View {
 	case "activity": // Older links open the same content in General.
 		req.View = "general"
-	case "general", "models", "chat":
+	case "general", "models", "desktop", "chat":
 	default:
 		writeError(w, http.StatusBadRequest, errors.New("unknown view"))
 		return

@@ -1,20 +1,37 @@
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
-import { App } from './App';
-import { ChatWindow } from './views/ChatView';
-import { TrayView } from './views/TrayView';
+import { api, type QuickMessage } from './api';
+import { loadPreferences } from './preferences';
+import { platform } from './quickEntry';
+import { QuickEntryView } from './views/QuickEntryView';
 import './index.css';
 
-// The menu bar popover loads the same page with ?tray, a chat window with
-// ?view=chat.
-const params = new URLSearchParams(location.search);
-const tray = params.has('tray');
-const chat = params.get('view') === 'chat';
-if (tray) {
-  const platform = (window as { shell?: { platform?: string } }).shell?.platform;
-  document.documentElement.dataset.tray = platform ?? 'web';
+// A shortcut should not wait on the charts, model management or Chat SDK.
+async function page() {
+  const params = new URLSearchParams(location.search);
+  if (params.has('tray')) {
+    document.documentElement.dataset.tray = platform ?? 'web';
+    const { TrayView } = await import('./views/TrayView');
+    return <TrayView />;
+  }
+  if (platform && params.get('view') === 'quick') return <QuickEntryView {...await loadPreferences()} />;
+  if (params.get('view') === 'chat') {
+    const [{ ChatWindow }, prefs] = await Promise.all([import('./views/ChatView'), loadPreferences()]);
+    // Consume a one-time delivery outside React's render/effect lifecycle.
+    const ticket = params.get('entry');
+    let entry: QuickMessage | undefined;
+    if (platform && ticket) {
+      history.replaceState(null, '', '?view=chat');
+      try {
+        entry = await api.takeMessage(ticket);
+      } catch (e) {
+        return <ChatWindow {...prefs} warning={(e as Error).message} />;
+      }
+    }
+    return <ChatWindow {...prefs} entry={entry} />;
+  }
+  const { App } = await import('./App');
+  return <App />;
 }
 
-createRoot(document.getElementById('root')!).render(
-  <StrictMode>{tray ? <TrayView /> : chat ? <ChatWindow /> : <App />}</StrictMode>,
-);
+page().then((view) => createRoot(document.getElementById('root')!).render(<StrictMode>{view}</StrictMode>));

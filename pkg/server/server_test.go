@@ -207,7 +207,7 @@ func TestChatAndSettingsWindowRouting(t *testing.T) {
 	})
 	navigation, unsubscribe := s.subscribeNavigation()
 	defer unsubscribe()
-	for _, view := range []string{"chat", "general", "chat", "models", "activity"} {
+	for _, view := range []string{"chat", "general", "chat", "models", "desktop", "activity"} {
 		status, body := call(t, s, "POST", "/api/window", `{"view":"`+view+`"}`)
 		if status != http.StatusNoContent {
 			t.Fatalf("open %s: %d %s", view, status, body)
@@ -226,7 +226,7 @@ func TestChatAndSettingsWindowRouting(t *testing.T) {
 			}
 		}
 	}
-	if strings.Join(chats, ",") != "chat,chat" || strings.Join(settingsViews, ",") != "general,models,general" {
+	if strings.Join(chats, ",") != "chat,chat" || strings.Join(settingsViews, ",") != "general,models,desktop,general" {
 		t.Fatalf("new chats %v, shared Settings %v", chats, settingsViews)
 	}
 }

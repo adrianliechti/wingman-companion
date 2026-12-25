@@ -3,10 +3,10 @@ module github.com/adrianliechti/wingman-companion
 go 1.27.5
 
 require (
-	github.com/adrianliechti/go-shell v0.1.13-0.20261223115403-581dfe6bba52
+	github.com/adrianliechti/go-shell v0.1.13-0.20261225114306-633994d4832e
 	github.com/adrianliechti/wingman v0.0.0-20261223075955-732f3016febb
-	github.com/adrianliechti/wingman-engine v0.0.0-20261224135234-1eb60556385f
-	github.com/adrianliechti/wingman-engine/server v0.0.0-20261224165048-812624954e39
+	github.com/adrianliechti/wingman-engine v0.0.0-20261224165532-21749e6d5294
+	github.com/adrianliechti/wingman-engine/server v0.0.0-20261224165532-21749e6d5294
 	github.com/gorilla/websocket v1.5.4-0.20250319132907-e064f32e3674
 	golang.org/x/sys v0.51.0
 )

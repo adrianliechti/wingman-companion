@@ -1,25 +1,18 @@
-import { Activity, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { chat } from '@tanstack/ai';
-import { openaiCompatibleText } from '@tanstack/ai-openai/compatible';
-import { stream, useChat, type UIMessage } from '@tanstack/ai-react';
-import { AudioLines, Boxes, ChevronRight, Download, ImagePlus, MessageSquare, SquarePen } from 'lucide-react';
-import { api, type GatewayModel, type View } from '../api';
+import { Activity, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import type { UIMessage } from '@tanstack/ai-react';
+import { AudioLines, Boxes, ChevronRight, Download, ImagePlus, MessageSquare, RotateCcw, SquarePen, X } from 'lucide-react';
+import { api, type GatewayModel, type QuickMessage, type View } from '../api';
+import { emptyDraft, imageURL, messageDraft, type ChatDraft } from '../chatAttachments';
 import { ChatComposer } from '../components/ChatComposer';
 import { ReadAloud, SpeechSettings, useSpeechModels, useSpeechOutput, type SpeechOutput } from '../components/Speech';
 import { SpeechTool } from '../components/SpeechTool';
-import { IconButton, Select, Spinner } from '../components/ui';
+import { ErrorText, IconButton, Select, Spinner } from '../components/ui';
+import { useConversation, type FailedMessage } from '../conversation';
 import { useImageGeneration } from '../imageGeneration';
 import { useLive, useViewCommand } from '../live';
-
-/** The gateway's OpenAI API, served to the app's own pages by the UI server. */
-const baseURL = new URL('/api/gateway/v1', location.href).href;
-
-const modelKey = 'wingman.chat.model';
-const toolTitles: Record<string, string> = {
-  renderer: 'Generate images',
-  synthesizer: 'Generate speech',
-  transcriber: 'Transcribe audio',
-};
+import { modelName, modelOptions, rememberModel } from '../models';
+import { usePreferences, type InitialPreferences } from '../preferences';
+import { acceptsImages, matchesEntry, sameModel } from '../quickEntry';
 
 function showSettings(view: View) {
   api.showWindow(view).catch((err) => console.error('Could not open Settings', err));
@@ -27,62 +20,70 @@ function showSettings(view: View) {
 
 /** A chat window, opened from the menu bar: a simple chat with any model
  * Wingman serves, through its own API. */
-export function ChatWindow() {
+export function ChatWindow({ entry, warning, ...initial }: InitialPreferences & { entry?: QuickMessage; warning?: string }) {
+  const prefs = usePreferences(initial);
   const live = useLive();
   useViewCommand(showSettings);
+  const [pending, setPending] = useState(entry);
+  const [draft, setDraft] = useState<ChatDraft>(emptyDraft);
+  const [draftKey, setDraftKey] = useState(0);
+  const [notice, setNotice] = useState(warning);
   const models = useMemo(() => {
     const all = live.status?.models ?? [];
+    if (pending || notice) return all.filter((m) => m.type === 'completer');
     // The gateway also registers video generators as renderers.
     return [
       ...all.filter((m) => m.type === 'completer'),
       ...all.filter((m) => m.type === 'renderer' && (m.kind === 'local' || /image|dall-e|nano-banana|flux/i.test(m.id))),
       ...all.filter((m) => m.type === 'synthesizer' || m.type === 'transcriber'),
     ];
-  }, [live.status?.models]);
+  }, [live.status?.models, pending, notice]);
+  const options = useMemo(() => modelOptions(models), [models]);
 
-  const [picked, setPicked] = useState(() => localStorage.getItem(modelKey) ?? '');
-  const model = models.find((m) => m.id === picked) ?? models[0];
+  const [picked, setPicked] = useState(entry?.model ?? prefs.values.tool_model ?? prefs.values.chat_model);
+  const model = models.find((m) => picked && sameModel(picked, m)) ??
+    models.find((m) => prefs.values.chat_model && sameModel(prefs.values.chat_model, m)) ?? models[0];
   const generating = model?.type === 'renderer';
   const audioTool = model?.type === 'synthesizer' || model?.type === 'transcriber';
-  const speech = useSpeechModels(models);
+  const speech = useSpeechModels(models, prefs);
   const [showSpeech, setShowSpeech] = useState(false);
   const [speechText, setSpeechText] = useState('');
   const [speechDraft, setSpeechDraft] = useState(0);
-  const [dictating, setDictating] = useState(false);
-  const readAloud = useSpeechOutput(model?.type === 'completer' && !dictating ? speech.synthesizer : undefined, speech.voice);
+  const [inputBusy, setInputBusy] = useState(false);
+  const readAloud = useSpeechOutput(model?.type === 'completer' && !inputBusy ? speech.synthesizer : undefined, speech.voice);
   useLayoutEffect(() => readAloud.stop, [model?.id, readAloud.stop]);
 
-  // The connection reads the model when a message is sent, so switching
-  // models keeps the conversation.
-  const modelRef = useRef(model?.id);
-  modelRef.current = model?.id;
-
-  const connection = useMemo(
-    () =>
-      stream((messages, _data, signal, input) => {
-        const abortController = new AbortController();
-        signal?.addEventListener('abort', () => abortController.abort());
-
-        return chat({
-          adapter: openaiCompatibleText(modelRef.current, {
-            baseURL,
-            apiKey: 'wingman',
-            api: 'chat-completions',
-            dangerouslyAllowBrowser: true,
-          }),
-          messages,
-          threadId: input.threadId,
-          abortController,
-        });
-      }),
-    [],
-  );
-
-  const [threadId] = useState(() => crypto.randomUUID());
-  const conversation = useChat({ connection, threadId });
+  const conversation = useConversation();
   const images = useImageGeneration();
-  const { messages, isLoading, stop, clear, error } = generating ? images : conversation;
-  const [draft, setDraft] = useState(0);
+  const { messages, isLoading, stop, clear } = generating ? images : conversation;
+  const failure = generating ? undefined : conversation.failure;
+  const hasImages = messages.some((m) => m.role === 'user' && m.parts.some((p) => p.type === 'image'));
+
+  const send = (text: string, attachments: string[]) => {
+    if (!model) return;
+    readAloud.stop();
+    setNotice(undefined);
+    prefs.save(rememberModel(model));
+    conversation.send(model, text, attachments);
+  };
+
+  const started = useRef(false);
+  useEffect(() => {
+    if (!pending || !live.status || started.current) return;
+    started.current = true;
+    setPending(undefined);
+    if (!matchesEntry(pending, model)) {
+      setDraft({
+        text: pending.text,
+        attachments: pending.image ? [{ name: 'Screenshot', url: pending.image }] : [],
+      });
+      setNotice('The selected model is no longer available. Review your draft and choose a model before sending.');
+      return;
+    }
+    // Quick Entry already saved this choice. A delayed handoff must not
+    // overwrite a newer selection made in another window.
+    conversation.send(model, pending.text, pending.image ? [pending.image] : []);
+  }, [pending, live.status, model]);
 
   // macOS lists each window under its page's title.
   useEffect(() => {
@@ -90,25 +91,24 @@ export function ChatWindow() {
   }, []);
 
   const select = (id: string) => {
-    setPicked(id);
-    localStorage.setItem(modelKey, id);
+    const next = models.find((m) => m.id === id);
+    if (!next) return;
+    setPicked(next);
+    setNotice(undefined);
+    prefs.save(rememberModel(next));
   };
 
   return (
     <div className="flex h-full flex-col">
       <header className="app-toolbar window-controls-start window-controls-end">
-        <h1 className="app-toolbar-title">{toolTitles[model?.type] ?? 'Chat'}</h1>
+        <h1 className="app-toolbar-title">Chat</h1>
         {model && (
           <Select
             label="Model"
             className="w-auto max-w-72 truncate"
             value={model.id}
             disabled={!audioTool && isLoading}
-            options={models.map((m) => ({
-              value: m.id,
-              label: m.vision ? `${m.id} · Vision` : m.id,
-              group: toolTitles[m.type] ? `${toolTitles[m.type]} · ${m.provider}` : m.provider,
-            }))}
+            options={options}
             onChange={select}
           />
         )}
@@ -119,7 +119,7 @@ export function ChatWindow() {
         )}
         <IconButton
           label={audioTool ? 'Clear speech workspace' : 'New chat'}
-          disabled={!audioTool && messages.length === 0}
+          disabled={!audioTool && messages.length === 0 && !notice && !failure && !draft.text && !draft.attachments.length}
           onClick={() => {
             if (audioTool) {
               setSpeechDraft((n) => n + 1);
@@ -129,15 +129,20 @@ export function ChatWindow() {
             readAloud.stop();
             stop();
             clear();
-            setDraft((n) => n + 1);
+            setNotice(undefined);
+            setDraft(emptyDraft);
+            setDraftKey((n) => n + 1);
           }}
         >
           <SquarePen />
         </IconButton>
       </header>
       {showSpeech && <SpeechSettings speech={speech} onClose={() => setShowSpeech(false)} />}
+      {(notice || prefs.error) && <div role="alert" className="mx-5"><ErrorText>{notice || prefs.error}</ErrorText></div>}
 
-      {!model ? (
+      {pending ? (
+        <div className="m-auto"><Spinner /></div>
+      ) : !model ? (
         <NoModels loading={!live.status} />
       ) : (
         <>
@@ -146,26 +151,40 @@ export function ChatWindow() {
           )}
           {/* Preserve the conversation and its draft while using a standalone speech model. */}
           <Activity mode={audioTool ? 'hidden' : 'visible'}>
-            <Messages messages={messages} loading={isLoading} error={error} model={model} speech={readAloud} />
+            <Messages
+              messages={messages} loading={isLoading} model={model} speech={readAloud}
+              onRemoveImage={conversation.removeImage}
+              feedback={generating ? images.error && <ErrorText>{images.error.message}</ErrorText> : failure && (
+                <FailedPrompt
+                  failure={failure} model={model} hasImages={hasImages}
+                  canEdit={!draft.text && !draft.attachments.length && !inputBusy}
+                  onRemoveImage={conversation.removeImage}
+                  onDismiss={conversation.dismissFailure}
+                  onEdit={(draft) => {
+                    setDraft(draft);
+                    setDraftKey((n) => n + 1);
+                    conversation.dismissFailure();
+                  }}
+                  onRetry={send}
+                />
+              )}
+            />
             <ChatComposer
-              key={draft}
+              key={draftKey}
+              draft={draft}
+              setDraft={setDraft}
               model={model}
               transcriber={speech.transcriber}
-              onAudioInput={setDictating}
+              onInputBusy={setInputBusy}
+              preferences={prefs}
               loading={isLoading}
-              hasImages={messages.some((m) => m.role === 'user' && m.parts.some((p) => p.type === 'image'))}
+              hasImages={hasImages}
+              onRemoveImages={conversation.removeAllImages}
               onSend={(text, attachments, aspect, resolution) => {
+                if (!generating) return send(text, attachments);
                 readAloud.stop();
-                if (generating) {
-                  return images.generate(model.id, text, aspect, resolution);
-                }
-                if (!attachments.length) return conversation.sendMessage(text);
-                return conversation.sendMessage({
-                  content: [
-                    ...attachments.map((url) => ({ type: 'image' as const, source: { type: 'url' as const, value: url } })),
-                    ...(text ? [{ type: 'text' as const, content: text }] : []),
-                  ],
-                });
+                prefs.save(rememberModel(model));
+                return images.generate(model.id, text, aspect, resolution);
               }}
               onStop={stop}
             />
@@ -176,16 +195,64 @@ export function ChatWindow() {
   );
 }
 
+function FailedPrompt({ failure, model, hasImages, canEdit, onRemoveImage, onDismiss, onEdit, onRetry }: {
+  failure: FailedMessage;
+  model: GatewayModel;
+  hasImages: boolean;
+  canEdit: boolean;
+  onRemoveImage: (id: string, part: number) => void;
+  onDismiss: () => void;
+  onEdit: (draft: ChatDraft) => void;
+  onRetry: (text: string, attachments: string[]) => void;
+}) {
+  const { message, error } = failure;
+  const canRetry = sameModel(failure.model, model) &&
+    (acceptsImages(model) || (!hasImages && !message?.parts.some((p) => p.type === 'image')));
+  return (
+    <>
+      {message && <Message message={message} onRemoveImage={onRemoveImage} />}
+      <div className={`rounded-lg border px-3 py-2 text-xs ${error ? 'border-danger/20 bg-danger/5' : 'border-border bg-bg-surface'}`}>
+        {error ? (
+          <div role="alert" className="selectable wrap-anywhere text-danger">{error}</div>
+        ) : <div role="status">Image removed. The edited message is ready to send.</div>}
+        <div className="mt-1.5 flex items-center justify-end gap-1">
+          {message && (
+            <>
+              <span className="mr-auto text-fg-muted">Excluded from follow-ups.</span>
+              <button className="btn btn-ghost" type="button" disabled={!canEdit}
+                title={canEdit ? 'Edit in the composer' : 'Finish your current draft first'}
+                onClick={() => onEdit(messageDraft(message))}>
+                <SquarePen /> Edit
+              </button>
+              {canRetry && (
+                <button className="btn btn-secondary" type="button" onClick={() => {
+                  const { text, attachments } = messageDraft(message);
+                  onRetry(text, attachments.map((a) => a.url));
+                }}>
+                  <RotateCcw /> Retry
+                </button>
+              )}
+            </>
+          )}
+          <IconButton label={message ? 'Discard failed message' : 'Dismiss error'} onClick={onDismiss}><X /></IconButton>
+        </div>
+      </div>
+    </>
+  );
+}
+
 function Messages({
   messages,
   loading,
-  error,
+  feedback,
+  onRemoveImage,
   model,
   speech,
 }: {
   messages: ReadonlyArray<UIMessage>;
   loading: boolean;
-  error?: Error;
+  feedback?: ReactNode;
+  onRemoveImage: (id: string, part: number) => void;
   model: GatewayModel;
   speech: SpeechOutput;
 }) {
@@ -196,13 +263,13 @@ function Messages({
 
   useEffect(() => {
     end.current?.scrollIntoView({ block: 'end' });
-  }, [messages.length, lastText, error, generating, loading]);
+  }, [messages.length, lastText, generating, loading, !!feedback]);
 
-  if (messages.length === 0) {
+  if (messages.length === 0 && !loading && !feedback) {
     return (
       <div className="flex flex-1 flex-col items-center justify-center gap-2 px-6 pb-10 text-center">
         {generating ? <ImagePlus className="size-6 text-fg-dim" /> : <MessageSquare className="size-6 text-fg-dim" />}
-        <span className="text-sm font-medium">{generating ? 'Create an image with' : 'Chat with'} {model.id}</span>
+        <span className="text-sm font-medium">{generating ? 'Create an image with' : 'Chat with'} {modelName(model.id)}</span>
         <span className="max-w-xs text-xs text-fg-dim">
           {generating
             ? 'Describe what you want to see. Each prompt creates a new image.'
@@ -223,6 +290,7 @@ function Messages({
           <Message
             key={m.id}
             message={m}
+            onRemoveImage={loading ? undefined : onRemoveImage}
             speech={loading && m === last ? undefined : speech}
             onImageLoad={m === last ? () => end.current?.scrollIntoView({ block: 'end' }) : undefined}
           />
@@ -230,32 +298,38 @@ function Messages({
         {waiting && (generating ? (
           <div role="status" className="flex items-center gap-2 text-xs text-fg-dim"><Spinner /> Generating image…</div>
         ) : <Typing />)}
-        {error && (
-          <div className="selectable rounded-md bg-danger/10 px-3 py-2 text-xs text-danger">{error.message}</div>
-        )}
+        {feedback}
         <div ref={end} />
       </div>
     </div>
   );
 }
 
-function Message({ message, speech, onImageLoad }: { message: UIMessage; speech?: SpeechOutput; onImageLoad?: () => void }) {
+function Message({ message, speech, onImageLoad, onRemoveImage }: {
+  message: UIMessage;
+  speech?: SpeechOutput;
+  onImageLoad?: () => void;
+  onRemoveImage?: (id: string, part: number) => void;
+}) {
   const text = message.parts.map((p) => (p.type === 'text' ? p.content : '')).join('');
   if (message.role === 'user') {
-    const images = message.parts.filter((p) => p.type === 'image');
+    const images = message.parts.flatMap((part, index) => part.type === 'image' ? [{ part, index }] : []);
     return (
       <div className="flex justify-end">
         <div className="flex max-w-[85%] flex-col items-end gap-1.5">
           {images.length > 0 && (
             <div className="flex flex-wrap justify-end gap-1.5">
-              {images.map(({ source }, i) => (
-                <img
-                  key={i}
-                  src={source.type === 'data' ? `data:${source.mimeType};base64,${source.value}` : source.value}
-                  alt={`Attachment ${i + 1}`}
-                  onLoad={onImageLoad}
-                  className="max-h-40 max-w-60 rounded-xl object-contain"
-                />
+              {images.map(({ part, index }, i) => (
+                <div key={index} className="relative">
+                  <img src={imageURL(part)} alt={`Attachment ${i + 1}`} onLoad={onImageLoad}
+                    className="max-h-40 max-w-60 rounded-xl border border-border-subtle object-contain" />
+                  <IconButton label={`Remove image ${i + 1}`}
+                    title={onRemoveImage ? 'Remove image from this chat and future requests' : 'Stop the reply before removing an image'}
+                    className="absolute -top-1.5 -right-1.5 size-5 rounded-full border border-border bg-bg shadow-sm"
+                    disabled={!onRemoveImage} onClick={() => onRemoveImage?.(message.id, index)}>
+                    <X />
+                  </IconButton>
+                </div>
               ))}
             </div>
           )}

@@ -1,33 +1,31 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Download, Square, Volume2, X } from 'lucide-react';
 import { api, type GatewayModel } from '../api';
+import { modelChoice, modelName, modelOptions } from '../models';
+import type { UserPreferences } from '../preferences';
+import { sameModel } from '../quickEntry';
 import { Dialog, ErrorText, Field, IconButton, Select, Spinner } from './ui';
 
 // The gateway maps these voice names to the corresponding Gemini voices.
 const voices = ['alloy', 'ash', 'ballad', 'coral', 'echo', 'fable', 'nova', 'onyx', 'sage', 'shimmer', 'verse', 'marin', 'cedar'];
 
-function usePreference(key: string, fallback = '') {
-  const [value, setValue] = useState(() => localStorage.getItem(key) ?? fallback);
-  return [value, (id: string) => {
-    setValue(id);
-    localStorage.setItem(key, id);
-  }] as const;
-}
-
-export function useSpeechModels(models: GatewayModel[]) {
-  const [input, setInput] = usePreference('wingman.chat.transcriber');
-  const [output, setOutput] = usePreference('wingman.chat.synthesizer');
-  const [voice, setVoice] = usePreference('wingman.chat.voice', 'alloy');
+export function useSpeechModels(models: GatewayModel[], { values, save }: UserPreferences) {
   const transcribers = models.filter((m) => m.type === 'transcriber');
   const synthesizers = models.filter((m) => m.type === 'synthesizer');
-  const preferred = (choices: GatewayModel[], id: string) =>
-    choices.find((m) => m.id === id) ?? choices.find((m) => m.kind === 'local') ?? choices[0];
+  const preferred = (choices: GatewayModel[], picked?: GatewayModel | null) =>
+    choices.find((m) => picked && sameModel(picked, m)) ?? choices.find((m) => m.kind === 'local') ?? choices[0];
+  const select = (key: 'transcriber' | 'synthesizer', id: string) => {
+    const model = models.find((m) => m.id === id && m.type === key);
+    if (model) save({ [key]: modelChoice(model) });
+  };
   return {
     transcribers, synthesizers,
-    transcriber: preferred(transcribers, input),
-    synthesizer: preferred(synthesizers, output),
-    voice: voices.includes(voice) ? voice : 'alloy',
-    setInput, setOutput, setVoice,
+    transcriber: preferred(transcribers, values.transcriber),
+    synthesizer: preferred(synthesizers, values.synthesizer),
+    voice: values.voice && voices.includes(values.voice) ? values.voice : 'alloy',
+    setInput: (id: string) => select('transcriber', id),
+    setOutput: (id: string) => select('synthesizer', id),
+    setVoice: (voice: string) => save({ voice }),
   };
 }
 
@@ -46,7 +44,6 @@ export function VoiceSelect({ speech }: { speech: SpeechModels }) {
 
 export function SpeechSettings({ speech, onClose }: { speech: SpeechModels; onClose: () => void }) {
   const { transcriber, synthesizer } = speech;
-  const option = (m: GatewayModel) => ({ value: m.id, label: `${m.id} · ${m.provider}` });
   return (
     <Dialog title="Speech in Chat" width="max-w-sm" onClose={onClose}>
       <div className="flex flex-col gap-4">
@@ -56,7 +53,7 @@ export function SpeechSettings({ speech, onClose }: { speech: SpeechModels; onCl
             hint={transcriber.kind === 'local' ? 'Recordings are transcribed on this device.' :
               `Transcribing sends your recording to ${transcriber.provider}.`}
           >
-            <Select value={transcriber.id} options={speech.transcribers.map(option)} onChange={speech.setInput} />
+            <Select label="Speech to text" value={transcriber.id} options={modelOptions(speech.transcribers)} onChange={speech.setInput} />
           </Field>
         )}
         {synthesizer && (
@@ -65,7 +62,7 @@ export function SpeechSettings({ speech, onClose }: { speech: SpeechModels; onCl
             hint={synthesizer.kind === 'local' ? 'Speech is generated on this device.' :
               `Reading aloud sends the selected reply to ${synthesizer.provider}.`}
           >
-            <Select value={synthesizer.id} options={speech.synthesizers.map(option)} onChange={speech.setOutput} />
+            <Select label="Read aloud" value={synthesizer.id} options={modelOptions(speech.synthesizers)} onChange={speech.setOutput} />
           </Field>
         )}
         {synthesizer?.kind === 'remote' && <Field label="Voice"><VoiceSelect speech={speech} /></Field>}
@@ -159,7 +156,7 @@ export function ReadAloud({ speech, id, text }: { speech: SpeechOutput; id: stri
         <button
           type="button"
           className="btn btn-ghost -ml-1.5 h-6 max-w-full px-1.5 text-xs text-fg-dim"
-          title={`Read aloud with ${model.id} · ${model.provider}`}
+          title={`Read aloud with ${modelName(model.id)} · ${model.provider}`}
           onClick={() => speech.speak(id, text)}
         >
           <Volume2 /><span className="truncate">Read aloud{model.kind === 'remote' && ` · ${model.provider}`}</span>

@@ -1,9 +1,10 @@
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
-import { ChevronRight, MessageSquare, Power, Settings2, X } from 'lucide-react';
+import { ChevronRight, MessageSquare, Power, Settings2, SquarePen, X } from 'lucide-react';
 import { api, type ActivityRecord, type LocalStatus, type UsageRow, type View } from '../api';
 import { CopyText, IconButton, MemoryEstimate, Segmented, Spinner } from '../components/ui';
 import { formatCountdown, formatDuration, formatTokens } from '../format';
 import { useLive, useNow } from '../live';
+import { platform } from '../quickEntry';
 
 type Range = 1 | 7 | 30;
 
@@ -84,6 +85,11 @@ export function TrayView() {
         <MenuItem icon={<MessageSquare />} onClick={() => open('chat')}>
           Chat…
         </MenuItem>
+        {platform && (
+          <MenuItem icon={<SquarePen />} onClick={() => api.showQuickEntry().catch(() => open('desktop'))}>
+            Quick Entry…
+          </MenuItem>
+        )}
         <MenuItem icon={<Settings2 />} onClick={() => open('general')}>
           Settings…
         </MenuItem>

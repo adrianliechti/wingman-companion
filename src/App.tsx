@@ -1,12 +1,14 @@
 import { useEffect, useState, type ReactNode } from 'react';
-import { Activity, Boxes } from 'lucide-react';
+import { Activity, Boxes, Monitor } from 'lucide-react';
 import { api, type Info, type View } from './api';
 import { useLive, useViewCommand } from './live';
+import { platform } from './quickEntry';
+import { DesktopView } from './views/DesktopView';
 import { GeneralView } from './views/GeneralView';
 import { ModelsView } from './views/ModelsView';
 
 function isView(v: unknown): v is View {
-  return v === 'general' || v === 'models';
+  return v === 'general' || v === 'models' || (v === 'desktop' && !!platform);
 }
 
 export function App() {
@@ -50,6 +52,11 @@ export function App() {
           <NavItem view="models" current={view} onSelect={setView} icon={<Boxes />}>
             Models
           </NavItem>
+          {platform && (
+            <NavItem view="desktop" current={view} onSelect={setView} icon={<Monitor />}>
+              Desktop
+            </NavItem>
+          )}
         </nav>
 
         <div className="mt-auto flex flex-col gap-0.5 border-t border-border-subtle px-4 py-3 text-xs">
@@ -66,7 +73,9 @@ export function App() {
       </aside>
 
       <main className="flex min-w-0 flex-1 flex-col">
-        {view === 'models' ? (
+        {view === 'desktop' && platform ? (
+          <DesktopView />
+        ) : view === 'models' ? (
           <ModelsView info={info} live={live} />
         ) : (
           <GeneralView live={live} info={info} onSaved={loadInfo} />

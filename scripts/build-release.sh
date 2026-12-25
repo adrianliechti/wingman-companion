@@ -2,6 +2,10 @@
 set -eu
 
 version=${1:?missing bundle version}
+case "${2:-}" in
+  snapshot|release) ;;
+  *) echo "Expected snapshot or release." >&2; exit 1 ;;
+esac
 out=app/build/package
 bundle="$out/Wingman.app"
 
@@ -14,17 +18,5 @@ build_app_bundle() {
 }
 
 build_app_bundle -os darwin -arch arm64 -minos 26.0
-case "${2:?expected snapshot or release}" in
-  snapshot) ;; # appbundle already signed the local build ad hoc.
-  release)
-    identity=$(cat scripts/macos-release-identity)
-    if ! printf '%s\n' "$identity" | grep -Eq '^[0-9A-Fa-f]{40}$'; then
-      echo "Invalid signing fingerprint in scripts/macos-release-identity" >&2
-      exit 1
-    fi
-    /usr/bin/codesign --force --sign "$identity" "$bundle"
-    ;;
-  *) exit 1 ;;
-esac
-/usr/bin/codesign --verify --strict "$bundle"
+./scripts/sign-macos.sh "$bundle" "$2"
 build_app_bundle -os windows -arch amd64

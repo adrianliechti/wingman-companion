@@ -45,7 +45,7 @@ case "$file" in
     [[ "$pin" =~ ^[0-9a-fA-F]{40}$ ]] || exit 1
     identifier="identifier \"$bundle\""
     requirement="$identifier and certificate leaf = H\"$pin\""
-    # Local snapshots are ad hoc signed. The cask always requires the release key.
+    # Local snapshots may use a development identity. The cask requires the release key.
     if [[ $version == *-SNAPSHOT-* ]]; then
       /usr/bin/codesign --verify --strict -R="$identifier" "$work/Wingman.app"
     else

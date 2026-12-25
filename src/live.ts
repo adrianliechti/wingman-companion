@@ -20,7 +20,7 @@ export function useViewCommand(show: (view: View) => void) {
     const onCommand = (event: Event) => {
       const command = (event as CustomEvent<string>).detail;
       const view = command === 'settings' ? 'general' : command;
-      if (view === 'general' || view === 'models') show(view);
+      if (view === 'general' || view === 'models' || view === 'desktop') show(view);
     };
     window.addEventListener('shell:command', onCommand);
     return () => window.removeEventListener('shell:command', onCommand);
@@ -28,7 +28,7 @@ export function useViewCommand(show: (view: View) => void) {
 }
 
 /** Subscribes to the backend's event stream: gateway status, local models and requests. */
-export function useLive(): Live {
+export function useLive({ statusOnly = false } = {}): Live {
   const [connected, setConnected] = useState(false);
   const [status, setStatus] = useState<GatewayStatus>();
   const [models, setModels] = useState<LocalStatus[]>([]);
@@ -36,8 +36,15 @@ export function useLive(): Live {
   const [totals, setTotals] = useState<Totals>(emptyTotals);
 
   useEffect(() => {
-    let cancelled = false;
+    const source = new EventSource('/api/events');
+    source.onopen = () => setConnected(true);
+    source.onerror = () => setConnected(false);
+    source.addEventListener('status', (e) => setStatus(JSON.parse((e as MessageEvent).data)));
 
+    // Quick Entry needs just the model list while it stays in the background.
+    if (statusOnly) return () => source.close();
+
+    let cancelled = false;
     api
       .activity()
       .then((a) => {
@@ -47,12 +54,6 @@ export function useLive(): Live {
       })
       .catch(() => {});
 
-    const source = new EventSource('/api/events');
-
-    source.onopen = () => setConnected(true);
-    source.onerror = () => setConnected(false);
-
-    source.addEventListener('status', (e) => setStatus(JSON.parse((e as MessageEvent).data)));
     source.addEventListener('models', (e) => setModels(JSON.parse((e as MessageEvent).data) ?? []));
     // Today's usage after each finished request, and view changes asked for
     // by the menu bar popover, go to whoever listens.
@@ -75,7 +76,7 @@ export function useLive(): Live {
       cancelled = true;
       source.close();
     };
-  }, []);
+  }, [statusOnly]);
 
   const clear = async () => {
     await api.clearActivity();
