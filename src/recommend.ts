@@ -1,5 +1,5 @@
 import type { Info, Inspection, LocalOptions } from './api';
-import { autoContext, estimateMemory, formatBytes, formatContext } from './format.ts';
+import { autoContext, estimateMemory, formatBytes, formatContext, sourceOnly } from './format.ts';
 import { storedLayout, type Preset } from './packaging.ts';
 
 const GiB = 1024 ** 3;
@@ -31,9 +31,12 @@ export type Suggestion = {
 // In order of preference. Keep shipped formats intact and use the model's
 // reported layouts only. For text, we aim for a smaller model even on a big GPU.
 function layouts(m: Inspection, backend: string): Layout[] {
-  if (m.package || m.modelopt_nvfp4 || m.speech_generation || m.transcription) return [{ bits: 0 }];
+  if (m.package || m.modelopt_nvfp4 || sourceOnly(m)) return [{ bits: 0 }];
   if (m.image_generation) {
     return (backend === 'cpu' ? [0] : [0, 8, 4]).filter((bits) => m.bits.includes(bits)).map((bits) => ({ bits }));
+  }
+  if (m.architecture === 'mistral5_nano') {
+    return (backend === 'cuda' ? [8, 4] : [4, 8]).filter((bits) => m.bits.includes(bits)).map((bits) => ({ bits }));
   }
   const list: Layout[] = [];
   if (m.bits.includes(8)) list.push({ bits: 8 });
@@ -56,7 +59,7 @@ export function suggest(m: Inspection, options: LocalOptions, info?: Info): Sugg
   const backend = options.backend || info?.backend || 'cpu';
   const { limit, target } = computer(info, backend);
   if (!m.supported || !limit) return;
-  const text = !m.image_generation && !m.speech_generation && !m.transcription;
+  const text = !m.image_generation && !sourceOnly(m);
   if (text && !m.contexts.length) return;
   const contexts = m.contexts.map((c) => c.tokens);
   const max = contexts.at(-1) ?? 0;
@@ -80,7 +83,12 @@ export function suggest(m: Inspection, options: LocalOptions, info?: Info): Sugg
 
           let window = tokens;
           if (text) {
-            if (!options.context) window = autoContext(m, active, threshold);
+            if (!options.context) {
+              window = autoContext(m, active, threshold);
+              if (backend !== 'cpu' && ['muse_glimmer', 'mistral5_nano', 'qwen4_moe'].includes(m.architecture ?? '')) {
+                window = Math.min(window, 131072);
+              }
+            }
             tuning.context = !options.context && autoContext(m, active, info?.memory.budget) === window ? 0 : window;
           }
           // Tested on the 32 GiB M4 with NVIDIA's Qwen4. Staging limits GPU
@@ -120,7 +128,7 @@ export function copySettings(s: Suggestion): { preset: Preset; group: number } {
 
 export function precision(m: Inspection, t: Layout) {
   if (m.package || m.modelopt_nvfp4) return storedLayout(m);
-  if (m.speech_generation || m.transcription || !t.bits) return 'Original weights';
+  if (sourceOnly(m) || !t.bits) return 'Original weights';
   if (t.bits === 4 && ['mistral5_nano', 'inkling2_loop', 'muse_glimmer'].includes(m.architecture ?? '')) return 'As shipped';
   if (m.architecture === 'mistral5_nano') return '8-bit dense layers';
   if (t.expert_bits === 4 && t.bits === 8) return 'Mixed precision';

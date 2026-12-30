@@ -5,8 +5,9 @@ OpenAI, Anthropic and Gemini compatible API, like Ollama or LM Studio.
 
 - **Local models** run in-process on [wingman-engine](https://github.com/adrianliechti/wingman-engine).
   Wingman lists the models in `/v1/models` and loads them on demand.
-  In **Models**, [make a smaller standalone copy](#optimized-copies)
-  of a local Qwen4 or Gemma 4 snapshot, or download NVIDIA's NVFP4 releases.
+  **Models → Discover** shows available families and [cached downloads](#hugging-face-cache).
+  In **Installed**, choose a version, change how it runs or
+  [make a smaller standalone copy](#optimized-copies) of Qwen4 or Gemma 4.
 - **Chat** opens in a new window from the menu bar. Dictate a message,
   listen to a reply, transcribe a recording or generate speech. You can
   also ask about images with a vision model or generate images. Use
@@ -94,11 +95,20 @@ from the connected account. The gateway sends `session.created` and
 `conversation.created`, then connects upstream on the first turn.
 
 For streaming transcription, connect to `/v1/realtime?intent=transcription`
-and select a transcription model before sending audio.
+and select a transcription model before sending audio. With Voxtral Mini
+Realtime installed, send the following once you receive `session.created`.
 
 ```json
-{"type":"session.update","session":{"type":"transcription","audio":{"input":{"transcription":{"model":"gpt-realtime-whisper"}}}}}
+{"type":"session.update","session":{"type":"transcription","audio":{"input":{"transcription":{"model":"voxtral-mini-4b-realtime-2602"},"turn_detection":null}}}}}
 ```
+
+After `session.updated`, send `input_audio_buffer.append` events with
+base64-encoded mono 24 kHz little-endian PCM16 in `audio`. Send
+`input_audio_buffer.commit` at the end of each utterance. Voxtral detects
+the language and streams `conversation.item.input_audio_transcription.delta`
+events, then a `completed` event with the full transcript. The same socket
+can carry multiple utterances. For a connected cloud account, select its
+transcription model, such as `gpt-realtime-whisper`.
 
 **General** shows each WebSocket session as one request with token counts
 when the provider reports them. Chat uses the file and speech endpoints below.
@@ -133,20 +143,21 @@ keeps its own selection. Choosing an image or speech tool in Chat leaves
 the last chat model available to Quick Entry. The picker groups models by
 provider and displays readable names. API requests still use the model IDs.
 
-Wingman saves model choices, voice, aspect ratio and resolution in
+Wingman saves model choices, local and cloud voices, aspect ratio and resolution in
 `$WINGMAN_HOME/preferences.json`. The UI reads these with `GET /api/preferences`
 and sends only changed fields with `PATCH /api/preferences`. This file
 contains no prompts, screenshots or provider keys.
 
 ## Speech in Chat
 
-In **Models**, click **+** beside **Local models** and find **Speech**.
-Install **Whisper large-v3-turbo** to transcribe recordings, **Chatterbox
-Turbo** to read English text aloud, or both. You can also connect an OpenAI
-or Gemini account with speech models.
+In **Models → Discover**, install **Voxtral Realtime** or **Whisper Large
+v3 Turbo** for transcription. Install **Voxtral TTS** to read text aloud
+with one of 20 preset voices. The [Voxtral TTS model and voices](https://huggingface.co/mistralai/Voxtral-4B-TTS-2603#license)
+use the CC BY-NC 4.0 license. You can also connect a cloud account
+with speech models.
 
 Open **Chat…** from the menu bar. **Speech settings** lets you choose a
-transcription model, a read-aloud model and a cloud voice. Each choice
+transcription model, a read-aloud model and a voice. Each choice
 defaults to a local model when available. With a cloud model, transcribing
 sends the recording to the named provider and reading aloud sends the
 selected reply.
@@ -164,17 +175,17 @@ selected reply.
 
 ### Speech API
 
-Generate a 24 kHz WAV with the built-in voice, then transcribe it with
+Generate a 24 kHz WAV with a Voxtral preset, then transcribe it with
 automatic language detection.
 
 ```sh
 curl -f http://127.0.0.1:4242/v1/audio/speech \
   -H 'Content-Type: application/json' \
-  -d '{"model":"chatterbox-turbo","input":"The train to Paris leaves at nine.","response_format":"wav"}' \
+  -d '{"model":"voxtral-4b-tts-2603","voice":"casual_male","input":"The train to Paris leaves at nine.","response_format":"wav"}' \
   -o speech.wav
 
 curl -f http://127.0.0.1:4242/v1/audio/transcriptions \
-  -F model=whisper-large-v3-turbo -F file=@speech.wav -F response_format=verbose_json
+  -F model=voxtral-mini-4b-realtime-2602 -F file=@speech.wav -F response_format=json
 ```
 
 Each audio request is limited to 25 MiB including form fields. Chat converts
@@ -183,11 +194,40 @@ local API calls, WAV input and WAV or PCM output work out of the box. An
 optional `ffmpeg` on Wingman's `PATH` adds compressed audio input and MP3,
 AAC, Opus and FLAC output. For subtitles, request `srt` or `vtt` from Whisper.
 
-The Chatterbox download includes the separate Perth audio watermark weights.
-If you link an existing checkpoint, its model dialog shows whether the
-watermark is available. For a custom voice, the local API accepts a
-`data:audio/wav;base64,…` reference longer than five seconds and up to a
-minute in the `voice` field. Use a recording you have permission to use.
+Use `stream=true` to receive incremental text from Voxtral Realtime.
+It detects the language automatically and accepts no prompt. Whisper also
+supports a language hint and prompt. Local synthesis accepts preset names
+only. Keep the `voice_embedding` folder with the Voxtral TTS checkpoint.
+
+## Embeddings, reranking and decisions
+
+These models appear in **Installed** and `/v1/models`. Use their dedicated
+API endpoints. Chat only offers models that can respond in the selected tool.
+
+```sh
+curl -f http://127.0.0.1:4242/v1/embeddings \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"mistral-multimodal-embed-1b","input":["a sailboat","a small yacht"]}'
+
+curl -f http://127.0.0.1:4242/v1/embeddings \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"jina-embeddings-v5.1-omni-small","task":"retrieval","prompt_name":"query","input":"a sailing trip"}'
+
+curl -f http://127.0.0.1:4242/v1/rerank \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"jina-reranker-v3.5","query":"boat","documents":["a sailboat","a train"],"top_n":1}'
+
+curl -f http://127.0.0.1:4242/v1/decisions \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"jina-decision-v1","state":"a sailboat","questions":{"kind":{"type":"choice","criteria":{"sea":"Watercraft","rail":"Rail vehicle"}}}}'
+```
+
+Local multimodal embeddings accept inline images as
+`{"image":"data:image/png;base64,…"}` and preselected video frames as
+`{"video":["data:image/jpeg;base64,…"],"fps":1}`. Jina Omni also accepts
+`{"audio":[…]}` with normalized 16 kHz samples. The local gateway accepts
+up to 32 MiB per request and 64 megapixels across the batch. It reads
+media from the request body only.
 
 ## Images in Chat
 
@@ -231,38 +271,70 @@ curl http://127.0.0.1:4242/v1/images/generations \
 
 ## Models folder
 
-In **Models**, click **+** next to **Local models** to open the built-in
-Hugging Face catalog. Hover over an action icon to see its name.
+**Models → Installed** groups local releases by family. Open a row to
+see its API name, choose a version or open **Settings…**. Selecting a
+version here changes which files and settings you’re looking at. Each
+installed version keeps its own API name. You can still use them all.
+Cloud accounts appear below the local models.
 
-Compare the two columns in **Download models**. **Download** is the disk
-space for the published files. **Weights** estimates the smallest supported
-weight layout for the default device. Allow extra room for context, images,
-optional assistants and temporary buffers. An assistant's **+** amount is
-in addition to its base model. The catalog also shows free space on the
-models volume when available.
+**Discover** shows families you can add. Open an installed family to add
+another version. **Ready from cache** means the required files appear
+to be available on disk. **Install from cache** verifies and reuses them.
+Download size is the remaining network transfer. The weight estimate in
+an expanded row covers the smallest supported layout on the default
+device. Allow room for context, images, optional helpers and buffers.
+**Installed** estimates memory for the current settings.
 
-Under **Chat and vision**, the Gemma 4 26B A4B and 31B instruction
-models and Qwen4 35B A3B support local conversion. **NVIDIA NVFP4** lists
-the prequantized releases for the same three sizes. The GPU can use their
-stored weights directly. Download size and memory use can differ substantially.
-For example, NVIDIA Gemma 4 31B needs about 31.5 GB just for the decoder.
-The larger Google download can use about 19.2 GB with 4-bit weights.
-You can close Settings while a download runs. Pause and resume from the
-same dialog, including after quitting the app. One download runs at a time.
+Gemma 4 26B A4B, Gemma 4 31B and Qwen 4 35B A3B each offer a source
+checkpoint and a prequantized NVIDIA NVFP4 version. For example, NVIDIA
+Gemma 4 31B needs about 31.5 GB for the decoder. The larger Google download
+can use about 19.2 GB with 4-bit weights.
 
-Wingman verifies the files against the engine's pinned SHA-256 checksums
-in a hidden partial folder. It moves the completed snapshot into place and
-rescans immediately. Downloads never overwrite existing folders. For Muse, install
-the matching base model before downloading its optional DFlash-2 assistant.
+One model installs at a time. Wingman checks the engine’s pinned SHA-256
+checksums in a hidden partial folder, publishes the completed folder
+and scans it immediately. You can close Settings while a download runs.
+Pause and resume from the model row, including after restarting Wingman.
 
-To uninstall a model, click its trash icon in **Download models** and confirm
-**Move to Trash**. Wingman unloads idle models, removes the selected folder
-and clears its custom settings. Active requests block removal. Muse assistants
-can be removed separately. The shared weight cache stays in place.
+Choose **Remove…** on an installed version and confirm **Move to Trash**
+to unload it, remove that folder and clear its custom settings. Active
+requests block removal. Muse helpers can be removed separately. Wingman
+offers removal only for catalog folders with the expected files and sizes.
+Manage links, modified folders and other models directly on disk.
 
-The trash icon appears only for catalog folders whose files match the expected
-paths and sizes. A folder icon marks a link, missing or extra files, or a size
-mismatch. Manage those folders directly on disk.
+### Hugging Face cache
+
+Wingman shares the [Hugging Face Hub cache](https://huggingface.co/docs/hub/local-cache).
+It uses `models--owner--repo/snapshots/<revision>/`, preserves nested
+repository paths, and leaves `refs/main` alone. Only the files pinned
+by the engine are required. The Wingman folder can have a different
+layout, for example when a tokenizer from `tokenizer-compat/` must
+sit next to the weights.
+
+Wingman uses hard links when possible. Editing a linked file in place
+changes both copies, so treat downloaded weights as read-only. A separate
+volume can require a full copy. Removing a model from Wingman leaves
+the Hub cache intact and may free little disk space. Existing manual
+installs keep working without moving any files.
+
+The following [Hub settings](https://huggingface.co/docs/huggingface_hub/en/package_reference/environment_variables)
+are read from the environment of the running app or `wingmand` process.
+
+| Variable | Behavior |
+| --- | --- |
+| `HF_HUB_CACHE` | Hub directory. Falls back to `HUGGINGFACE_HUB_CACHE`, then `$HF_HOME/hub`. |
+| `HF_HOME` | Defaults to `$XDG_CACHE_HOME/huggingface` or `~/.cache/huggingface`. |
+| `HF_HUB_OFFLINE=1` | Restrict model installs to verified local files. |
+| `HF_TOKEN` | Access gated repositories on `https://huggingface.co`. Falls back to `HUGGING_FACE_HUB_TOKEN` and the token file. |
+| `HF_TOKEN_PATH` | Token file, normally `$HF_HOME/token`. |
+| `HF_HUB_DISABLE_IMPLICIT_TOKEN=1` | Send no stored token. |
+| `HF_ENDPOINT` | Alternate Hub base URL. Wingman does not forward the Hub token to mirrors or storage hosts. |
+| `HF_HUB_DOWNLOAD_TIMEOUT` | Maximum seconds without network progress, default 30. |
+| `HF_HUB_DISABLE_SYMLINKS=1` | Publish regular files in Hub snapshots. |
+
+`HF_DATASETS_CACHE` controls the [Datasets cache](https://huggingface.co/docs/datasets/en/cache)
+for processed data. It has no effect on model downloads.
+
+### Scanned folders
 
 Wingman scans the models directory every 10 seconds and follows symlinks
 to Hugging Face snapshots and Wingman packages. The folder or link name supplies the default
@@ -275,12 +347,16 @@ model ID (`Qwen4-35B-A3B` → `qwen4-35b-a3b`). Muse DFlash-2 assistants
 | `WINGMAN_HOME` | `$WINGMAN_HOME/models` |
 | neither | `~/.wingman/models` |
 
-To use a model stored elsewhere on macOS or Linux, link its folder into
-the models directory. For example, with the default directory you can run
+On macOS or Linux you can also link a compatible snapshot directly.
+For example, with the pinned Mistral embedding snapshot already cached,
+run the following once if the model is absent from Installed.
 
 ```sh
-mkdir -p "$HOME/.wingman/models"
-ln -s "/Volumes/Models/Qwen4-35B-A3B" "$HOME/.wingman/models/Qwen4-35B-A3B"
+models="${WINGMAN_MODELS:-${WINGMAN_HOME:-$HOME/.wingman}/models}"
+hub="${HF_HUB_CACHE:-${HUGGINGFACE_HUB_CACHE:-${HF_HOME:-${XDG_CACHE_HOME:-$HOME/.cache}/huggingface}/hub}}"
+snapshot="$hub/models--mistralai--Mistral-Multimodal-Embed-1B/snapshots/bfdaf7bd6fd65a1c3c5cbb3cecf884ce153751ff"
+mkdir -p "$models"
+test -d "$snapshot" && ln -s "$snapshot" "$models/Mistral-Multimodal-Embed-1B"
 ```
 
 Removing the link stops serving that model after the next scan and leaves
@@ -289,13 +365,13 @@ the original files alone. Restoring the same link brings back saved settings.
 `WINGMAN_HOME` (default `~/.wingman`) also holds the packed weight cache,
 `$WINGMAN_HOME/cache/weights`, and the app's settings, `$WINGMAN_HOME/desktop.json`.
 
-Under **Models**, select a row to edit the model. The number beside it
+In **Installed**, expand the row and choose **Settings…** to edit a model. The number beside it
 estimates memory use when loaded. You can reset discovered models to their
 defaults or remove an external folder from Wingman without deleting its files.
 
 ### Suggested settings
 
-Open a local model in **Models**. The bar shows the current estimate.
+Open **Settings…** for a local model. The bar shows the current estimate.
 **Use suggestion** previews settings for this model and the selected device.
 Click **Save** to keep them or close the dialog to discard the changes.
 **Advanced** shows the individual controls. Changing weight precision can
@@ -327,7 +403,7 @@ cache. Choosing 128K can lead to an 8-bit KV suggestion instead.
 ### Optimized copies
 
 1. In **Models**, open an original Qwen4 or Gemma 4 model in the scanned
-   directory and click **Optimize…**. Choose a new folder name. The name
+   directory and choose **Settings… → Optimize…**. Choose a new folder name. The name
    also determines the new model's default API ID.
 2. Review the suggested copy. **Advanced** lets you change precision,
    expert groups and the Qwen4 lookup table. **Mixed** uses INT8 dense
@@ -363,16 +439,33 @@ another cache copy. Cancelling discards the unfinished copy.
 The new model appears with a **Package** badge. Move its entire folder,
 including `wingman.json` and `weights-*.wm`, to use it on another machine.
 **Verify files** checks the contents again. Only open packages you trust.
-Manage these folders on disk. The catalog's trash controls apply only to
-matching downloads.
+Manage these folders on disk. Wingman can move only matching downloads to the Trash.
 
 ### Runtime settings
 
-Ordinary language models default to 4-bit weights, a full-precision KV
-cache and no speculative decoding. Muse, Mistral and Inkling use shipped
-weights by default. Packages and NVIDIA releases always use their stored
-weight layout. **Advanced** still lets you change the KV cache, device
-and supported speculative decoding settings.
+Wingman uses Metal or CUDA when detected by this build. Most language
+models start with 4-bit weights and full-precision KV. Muse and Inkling
+use their shipped weights. Mistral 5 Nano uses 8-bit dense layers on
+CUDA or when the original layout is tight at 32K. On Metal, Qwen 4
+can use 8-bit KV and larger expert groups to fit a longer context.
+Packages and NVIDIA releases retain their stored weights.
+
+**Muse Glimmer 1.5** has an optional [DFlash-2 assistant](https://github.com/adrianliechti/wingman-engine/blob/8d1c2d58ba63c5703b97400e403d9f61650d7442/docs/models/muse-glimmer-1.5.md).
+Choose **INT4** or **NVFP4** in **Installed** and install that version’s helper
+under **Faster generation**. The [assistant](https://huggingface.co/docs/transformers/model_doc/muse_glimmer_assistant)
+uses intermediate results from Muse to propose several tokens in parallel.
+Muse verifies the proposals and decides how many to keep. This can speed up
+predictable output such as code. The extra work can slow less predictable
+requests. Only Muse appears in the chat picker.
+
+For a newly discovered GPU model, Wingman enables the seven-proposal tree
+when a compatible helper is present and the pair fits a 32K context with
+full-precision KV and room for buffers. Allow roughly 1.9 GB extra for INT4
+or 2.0 GB for NVFP4. The engine can use a shorter chain for short prefixes.
+CPU runs and models without a matching helper use ordinary decoding.
+**Faster generation** changes the setting for just that version. Existing
+custom settings stay in effect until changed or reset. The predictors in
+Qwen, Mistral and Inkling remain opt-in under **Advanced**.
 
 On original routed Qwen4 and Gemma 4 models, **Dense weights**, **Routed
 experts** and **Expert group size** configure loading without creating a
@@ -383,23 +476,21 @@ and NVFP4 variants. Try **4 GiB** for NVIDIA Qwen4 on a 32 GB Mac. Smaller
 limits may slow generation. The memory budget still counts the full
 decoder because offloaded weights can use system memory.
 
-The engine reserves the whole KV cache when a model loads, and its own default
-of 4,096 tokens is too short for agents. **Automatic** context picks the
-longest context reported by `engine.Inspect` whose weights and KV cache fit in
-**Maximum memory**. This defaults to 75% of physical memory. Only
-full-attention layers grow past Muse's sliding window. On a 32 GB Mac that is
-256K for Muse Glimmer and 64K for Qwen4 (128K with an 8-bit KV cache). Any
-length up to the model's limit can be chosen by hand.
+The engine reserves the KV cache when it loads a model. **Automatic**
+selects the longest reported context that fits **Maximum memory**, which
+defaults to 75% of physical memory. New GPU configurations for Muse, Qwen 4
+and Mistral 5 Nano start at up to 128K tokens, accounting for the device
+limit and temporary buffers. Choose a different length in **Settings…**.
 
 ### Loading and unloading
 
-- A language or speech model loads on its first request. Concurrent requests
-  wait for the same load. Speech models use their original weights and fixed
-  context, with device and idle timeout configurable in **Models**.
+- Each model loads on its first request. Concurrent requests wait for
+  the same load. Speech, embedding and reranking models use the original
+  weights. You can change their device and idle timeout in **Settings…**.
 - After its idle timeout (default 5 minutes) without requests it is unloaded and
   the memory is returned to the OS. **General** lists the models in memory with
   their countdown and can unload one early.
-- Language, image and speech models share the **Maximum memory** budget in
+- Local models share the **Maximum memory** budget in
   **General** → **Local settings**.
   Wingman keeps as many models loaded as their estimates allow. It unloads
   the least recently used idle models to make room, waiting for busy models
@@ -411,7 +502,7 @@ length up to the model's limit can be chosen by hand.
 - The engine runs one request at a time
   per image model and releases the weights after each request.
 - On-demand 4/8-bit conversions are cached in `$WINGMAN_HOME/cache/weights`
-  (`~/.wingman/cache/weights`; set `WINGMAN_HOME` to move it). The first
+  (`~/.wingman/cache/weights` by default). The first
   load of an original model can take much longer than later loads.
   Standalone packages load without the original snapshot or this cache.
 

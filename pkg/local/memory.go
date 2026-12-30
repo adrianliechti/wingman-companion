@@ -49,7 +49,7 @@ type ContextSize struct {
 // a context length. It covers what wingman-engine reports and excludes
 // activations and device overhead.
 func (i *Inspection) MemoryBytes(l settings.Local, tokens int) int64 {
-	if i.SpeechGeneration || i.Transcription {
+	if i.sourceOnly() {
 		return i.WeightBytes[0]
 	}
 	if i.ImageGeneration && l.Backend == "cpu" {
@@ -100,7 +100,7 @@ func (i *Inspection) Estimate(l settings.Local, budget int64) (int, int64) {
 	if i == nil || !i.Supported {
 		return l.Context, 0
 	}
-	if i.SpeechGeneration || i.Transcription {
+	if i.sourceOnly() {
 		return 0, i.WeightBytes[0]
 	}
 	context := l.Context
@@ -198,6 +198,15 @@ type textConfig struct {
 	LayerTypes []string `json:"layer_types"`
 	MTPLayers  int      `json:"mtp_num_hidden_layers"`
 	MoE        bool     `json:"enable_moe_block"`
+	HeadDim    int      `json:"head_dim"`
+	Heads      int      `json:"num_attention_heads"`
+	KVHeads    int      `json:"num_key_value_heads"`
+	Hidden     int      `json:"hidden_size"`
+	Layers     int      `json:"num_hidden_layers"`
+	Window     int      `json:"sliding_window"`
+	Quant      struct {
+		Method string `json:"quant_method"`
+	} `json:"quantization_config"`
 }
 
 func readTextConfig(dir string) textConfig {
@@ -213,6 +222,7 @@ func readTextConfig(dir string) textConfig {
 		return textConfig{}
 	}
 	if c.TextConfig != nil && len(c.TextConfig.LayerTypes) > 0 {
+		c.TextConfig.Quant = c.Quant
 		return *c.TextConfig
 	}
 	return c.textConfig

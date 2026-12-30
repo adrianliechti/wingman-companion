@@ -136,3 +136,18 @@ test('each applied configuration agrees with the loader estimate and remains sel
     }
   }
 });
+
+test('Muse and Mistral suggestions follow device defaults without limiting an explicit longer window', () => {
+  const muse = { ...qwen, architecture: 'muse_glimmer', bits: [4], experts4: undefined, group_savings: undefined };
+  assert.equal(suggest(muse, initial, mac(128)).tokens, 131072);
+  assert.equal(suggest(muse, { ...initial, context: 262144 }, mac(128)).tokens, 262144);
+  const mistral = { ...muse, architecture: 'mistral5_nano', bits: [4, 8], weight_bytes: { 4: 55 * GiB, 8: 50 * GiB } };
+  assert.equal(suggest(mistral, initial, mac(128)).tuning.bits, 4);
+  const cuda = { ...mac(128), gpu: { backend: 'cuda', memory: 80 * GiB } };
+  assert.equal(suggest(mistral, { ...initial, backend: 'cuda' }, cuda).tuning.bits, 8);
+  for (const task of ['embeddings', 'reranking', 'speech_generation', 'transcription']) {
+    const engine = { [task]: true, supported: true, bits: [0], contexts: [], weight_bytes: { 0: 4e9 } };
+    assert.equal(suggest(engine, initial, mac()).tokens, 0);
+    assert.equal(estimateMemory(engine, initial, 0), 4e9);
+  }
+});

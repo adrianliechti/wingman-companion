@@ -37,11 +37,41 @@ type scanEntry struct {
 // signature changes whenever a file in the folder is added, removed or
 // written, so a folder that is still being copied is inspected again.
 type signature struct {
+	fileSignature
 	linkTarget string
-	files      int
-	size       int64
-	mod        time.Time
-	assistant  bool
+	assistant  fileSignature
+}
+
+type fileSignature struct {
+	files int
+	size  int64
+	mod   time.Time
+}
+
+func (s *fileSignature) add(dir string, e os.DirEntry) {
+	info, err := e.Info()
+	// Hub snapshots link to blobs. A blob can appear or disappear without
+	// the link's own length or modification time changing.
+	if e.Type()&os.ModeSymlink != 0 {
+		info, err = os.Stat(filepath.Join(dir, e.Name()))
+	}
+	if err != nil || info.IsDir() {
+		return
+	}
+	s.files++
+	s.size += info.Size()
+	if info.ModTime().After(s.mod) {
+		s.mod = info.ModTime()
+	}
+}
+
+func directoryFiles(dir string) fileSignature {
+	var sig fileSignature
+	entries, _ := os.ReadDir(dir)
+	for _, entry := range entries {
+		sig.add(dir, entry)
+	}
+	return sig
 }
 
 func NewScanner(dir string) *Scanner {
@@ -84,7 +114,9 @@ func (s *Scanner) Scan() []Found {
 		if !ok {
 			continue
 		}
-		sig.assistant = names[name+"-assistant"]
+		if names[name+"-assistant"] {
+			sig.assistant = directoryFiles(dir + "-assistant")
+		}
 		if e.Type()&os.ModeSymlink != 0 {
 			sig.linkTarget, err = filepath.EvalSymlinks(dir)
 			if err != nil {
@@ -143,18 +175,6 @@ func folderSignature(dir string) (signature, bool) {
 	var sig signature
 	config := false
 
-	add := func(e os.DirEntry) {
-		info, err := e.Info()
-		if err != nil || info.IsDir() {
-			return
-		}
-		sig.files++
-		sig.size += info.Size()
-		if info.ModTime().After(sig.mod) {
-			sig.mod = info.ModTime()
-		}
-	}
-
 	diffusers := false
 	for _, e := range entries {
 		if slices.Contains(modelMarkers, e.Name()) {
@@ -163,17 +183,25 @@ func folderSignature(dir string) (signature, bool) {
 		if e.Name() == "model_index.json" {
 			diffusers = true
 		}
-		add(e)
+		sig.add(dir, e)
 	}
-	// Diffusers puts the weights and configs one level below the index.
-	// Recheck incomplete snapshots as their components finish copying.
-	if diffusers {
-		for _, e := range entries {
-			if e.IsDir() && !strings.HasPrefix(e.Name(), ".") {
-				files, _ := os.ReadDir(filepath.Join(dir, e.Name()))
-				for _, file := range files {
-					add(file)
+	// Check the nested parts of Diffusers, Voxtral and Jina snapshots
+	// while they are copied. Do not walk arbitrary directories or links.
+	for _, e := range entries {
+		if !e.IsDir() || strings.HasPrefix(e.Name(), ".") || !(diffusers || e.Name() == "voice_embedding" || e.Name() == "adapters") {
+			continue
+		}
+		sub := filepath.Join(dir, e.Name())
+		files, _ := os.ReadDir(sub)
+		for _, file := range files {
+			if e.Name() == "adapters" && file.IsDir() {
+				adapterDir := filepath.Join(sub, file.Name())
+				adapter, _ := os.ReadDir(adapterDir)
+				for _, part := range adapter {
+					sig.add(adapterDir, part)
 				}
+			} else {
+				sig.add(sub, file)
 			}
 		}
 	}
@@ -186,30 +214,6 @@ func folderSignature(dir string) (signature, bool) {
 func AutoID(name string) string {
 	return "auto-" + name
 }
-
-// DefaultLocal keeps fixed layouts intact. Ordinary language models use
-// 4-bit weights and an FP32 KV cache.
-func DefaultLocal(f Found) settings.Local {
-	l := settings.Local{
-		Model:        f.SuggestedModel,
-		Path:         f.Path,
-		Architecture: f.Architecture,
-		Backend:      settings.DefaultBackend(),
-	}
-	if !f.ImageGeneration {
-		l.IdleTimeout = DefaultIdleTimeout
-		if !f.SpeechGeneration && !f.Transcription {
-			l.KVBits = 32
-			if !f.FixedWeights() {
-				l.Bits = 4
-			}
-		}
-	}
-	return l
-}
-
-// DefaultIdleTimeout unloads idle models after five minutes, like Ollama.
-const DefaultIdleTimeout = 300
 
 // Configured keeps overrides for missing folders or disconnected symlinks
 // in settings but out of the live model list. Older external entries are
@@ -257,13 +261,14 @@ func WithDiscovered(s settings.Settings, found []Found) settings.Settings {
 		}
 	}
 
+	budget := SystemMemory(s.Engine.MemoryPercent()).Budget
 	for _, f := range found {
 		if !f.Supported || f.SuggestedModel == "" || paths[filepath.Clean(f.Path)] || ids[f.SuggestedModel] {
 			continue
 		}
 		ids[f.SuggestedModel] = true
 
-		l := DefaultLocal(f)
+		l := DefaultLocal(f, budget)
 		s.Providers = append(s.Providers, settings.Provider{
 			ID:    AutoID(f.Name),
 			Type:  settings.TypeLocal,

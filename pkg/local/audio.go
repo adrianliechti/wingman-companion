@@ -3,12 +3,12 @@ package local
 import (
 	"bytes"
 	"context"
-	"encoding/base64"
 	"errors"
 	"fmt"
 	"iter"
 	"log/slog"
 	"os/exec"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -23,40 +23,30 @@ var _ provider.Transcriber = (*Model)(nil)
 // input before reserving memory, so a bad request won't evict a chat model.
 func (lm *Model) Synthesize(ctx context.Context, input string, opts *provider.SynthesizeOptions) iter.Seq2[*provider.Synthesis, error] {
 	return func(yield func(*provider.Synthesis, error) bool) {
-		result, err := lm.synthesize(ctx, input, opts)
-		yield(result, err)
+		if err := lm.synthesize(ctx, input, opts, yield); err != nil {
+			yield(nil, err)
+		}
 	}
 }
 
-func (lm *Model) synthesize(ctx context.Context, input string, opts *provider.SynthesizeOptions) (*provider.Synthesis, error) {
-	if !lm.cfg.SpeechGeneration {
-		return nil, provider.InvalidRequest(errors.New("model does not generate speech"))
+func (lm *Model) synthesize(ctx context.Context, input string, opts *provider.SynthesizeOptions, yield func(*provider.Synthesis, error) bool) error {
+	if lm.cfg.Task != "speech" {
+		return provider.InvalidRequest(errors.New("model does not generate speech"))
 	}
 	if opts == nil {
 		opts = &provider.SynthesizeOptions{}
 	}
 	if strings.TrimSpace(input) == "" {
-		return nil, provider.InvalidRequest(errors.New("speech input is required"))
+		return provider.InvalidRequest(errors.New("speech input is required"))
 	}
 	if opts.Instructions != "" || opts.Speed != nil && *opts.Speed != 1 {
-		return nil, provider.InvalidRequest(errors.New("Chatterbox Turbo supports normal speed and no extra instructions"))
+		return provider.InvalidRequest(errors.New("Voxtral supports normal speed and no extra instructions"))
 	}
-	req := engine.SpeechRequest{Input: input, ModelSampling: true}
-	if opts.Voice != "" && opts.Voice != "default" {
-		// Never open paths or URLs supplied by a client.
-		raw, ok := strings.CutPrefix(opts.Voice, "data:audio/wav;base64,")
-		if !ok {
-			return nil, provider.InvalidRequest(errors.New("voice must be default or a base64 WAV data URL"))
-		}
-		data, err := base64.StdEncoding.DecodeString(raw)
-		if err != nil {
-			return nil, provider.InvalidRequest(errors.New("invalid base64 voice reference"))
-		}
-		req.Reference, err = engine.DecodeWAV(data, engine.SpeechSampleRate, 60*engine.SpeechSampleRate)
-		if err != nil {
-			return nil, provider.InvalidRequest(err)
-		}
+	voice := strings.ToLower(strings.TrimSpace(opts.Voice))
+	if voice != "" && voice != "default" && !slices.Contains(lm.cfg.Voices, voice) {
+		return provider.InvalidRequest(errors.New("choose a Voxtral preset voice or default"))
 	}
+	req := engine.SpeechRequest{Input: input, Voice: voice}
 	format := opts.Format
 	if format == "" {
 		format = "wav"
@@ -66,7 +56,7 @@ func (lm *Model) synthesize(ctx context.Context, input string, opts *provider.Sy
 		"aac": "audio/aac", "opus": "audio/ogg", "flac": "audio/flac",
 	}[format]
 	if mime == "" {
-		return nil, provider.InvalidRequest(fmt.Errorf("unsupported response_format %q", format))
+		return provider.InvalidRequest(fmt.Errorf("unsupported response_format %q", format))
 	}
 	var encoder *exec.Cmd
 	if format != "wav" && format != "pcm" {
@@ -75,66 +65,74 @@ func (lm *Model) synthesize(ctx context.Context, input string, opts *provider.Sy
 		}
 		encoder = exec.CommandContext(ctx, "ffmpeg", "-nostdin", "-v", "error", "-f", "wav", "-i", "pipe:0", "-f", format, "pipe:1")
 		if encoder.Err != nil {
-			return nil, provider.InvalidRequest(errors.New("compressed speech requires FFmpeg. Choose wav or pcm"))
+			return provider.InvalidRequest(errors.New("compressed speech requires FFmpeg. Choose wav or pcm"))
 		}
 	}
 
 	if err := lm.acquire(ctx); err != nil {
-		return nil, audioError(err)
+		return audioError(err)
 	}
 	defer lm.release()
+	if format == "pcm" {
+		for part, err := range lm.engine.SynthesizeStream(ctx, req) {
+			if err != nil {
+				return audioError(err)
+			}
+			if !yield(&provider.Synthesis{Model: lm.ID(), ContentType: mime, Content: part.PCM()}, nil) {
+				break
+			}
+		}
+		return nil
+	}
 	audio, err := lm.engine.Synthesize(ctx, req)
 	if err != nil {
-		return nil, audioError(err)
-	}
-	if !audio.Watermarked {
-		lm.warnWatermark.Do(func() {
-			slog.Warn("generating speech without a Perth watermark", "model", lm.ID())
-		})
+		return audioError(err)
 	}
 	result := &provider.Synthesis{Model: lm.ID(), ContentType: mime}
-	switch {
-	case encoder != nil:
+	if encoder != nil {
 		encoder.Stdin = bytes.NewReader(audio.WAV())
 		result.Content, err = encoder.Output()
 		if ctx.Err() != nil {
-			return nil, ctx.Err()
+			return ctx.Err()
 		}
 		if err != nil {
-			return nil, errors.New("FFmpeg could not encode speech. Choose wav or pcm")
+			return errors.New("FFmpeg could not encode speech. Choose wav or pcm")
 		}
-	case format == "pcm":
-		result.Content = audio.PCM()
-	default:
+	} else {
 		result.Content = audio.WAV()
 	}
-	return result, nil
+	yield(result, nil)
+	return nil
 }
 
 func (lm *Model) Transcribe(ctx context.Context, file provider.File, opts *provider.TranscribeOptions) iter.Seq2[*provider.Transcription, error] {
 	return func(yield func(*provider.Transcription, error) bool) {
-		result, err := lm.transcribe(ctx, file, opts)
-		yield(result, err)
+		if err := lm.transcribe(ctx, file, opts, yield); err != nil {
+			yield(nil, err)
+		}
 	}
 }
 
-func (lm *Model) transcribe(ctx context.Context, file provider.File, opts *provider.TranscribeOptions) (*provider.Transcription, error) {
-	if !lm.cfg.Transcription {
-		return nil, provider.InvalidRequest(errors.New("model does not transcribe audio"))
+func (lm *Model) transcribe(ctx context.Context, file provider.File, opts *provider.TranscribeOptions, yield func(*provider.Transcription, error) bool) error {
+	if lm.cfg.Task != "transcribe" {
+		return provider.InvalidRequest(errors.New("model does not transcribe audio"))
 	}
 	if opts == nil {
 		opts = &provider.TranscribeOptions{}
 	}
 	if len(opts.Languages) > 1 || opts.Diarize || len(opts.Speakers) > 0 || len(opts.Keywords) > 0 ||
 		opts.ChunkingStrategy != "" && opts.ChunkingStrategy != "auto" {
-		return nil, provider.InvalidRequest(errors.New("Whisper supports a single language, a prompt and automatic chunking without diarization"))
+		return provider.InvalidRequest(errors.New("local transcription supports automatic chunking without diarization, keywords or multiple languages"))
+	}
+	if lm.cfg.StreamingTranscription && (opts.Instructions != "" || len(opts.Languages) == 1 && !strings.EqualFold(opts.Languages[0], "auto")) {
+		return provider.InvalidRequest(errors.New("Voxtral uses automatic language detection and does not accept a prompt"))
 	}
 	samples, err := decodeRecording(ctx, file.Content)
 	if ctx.Err() != nil {
-		return nil, ctx.Err()
+		return ctx.Err()
 	}
 	if err != nil {
-		return nil, provider.InvalidRequest(err)
+		return provider.InvalidRequest(err)
 	}
 	req := engine.TranscribeRequest{Audio: samples, Prompt: opts.Instructions, Timestamps: opts.Timestamps}
 	if len(opts.Languages) == 1 {
@@ -142,12 +140,24 @@ func (lm *Model) transcribe(ctx context.Context, file provider.File, opts *provi
 	}
 
 	if err := lm.acquire(ctx); err != nil {
-		return nil, audioError(err)
+		return audioError(err)
 	}
 	defer lm.release()
+	if lm.cfg.StreamingTranscription && !req.Timestamps {
+		duration := float64(len(samples)) / engine.TranscriptionSampleRate
+		for text, err := range lm.engine.TranscribeStream(ctx, req, nil) {
+			if err != nil {
+				return audioError(err)
+			}
+			if !yield(&provider.Transcription{Model: lm.ID(), Text: text, Duration: duration}, nil) {
+				return nil
+			}
+		}
+		return nil
+	}
 	transcript, err := lm.engine.Transcribe(ctx, req)
 	if err != nil {
-		return nil, audioError(err)
+		return audioError(err)
 	}
 	result := &provider.Transcription{
 		Model: lm.ID(), Text: transcript.Text, Language: transcript.Language, Duration: transcript.Duration,
@@ -157,7 +167,8 @@ func (lm *Model) transcribe(ctx context.Context, file provider.File, opts *provi
 			ID: strconv.Itoa(i), Start: s.Start, End: s.End, Text: s.Text,
 		})
 	}
-	return result, nil
+	yield(result, nil)
+	return nil
 }
 
 func decodeRecording(ctx context.Context, data []byte) ([]float32, error) {

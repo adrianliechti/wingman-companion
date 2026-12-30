@@ -65,6 +65,7 @@ type Preferences struct {
 	Transcriber *ModelChoice `json:"transcriber,omitempty"`
 	Synthesizer *ModelChoice `json:"synthesizer,omitempty"`
 	Voice       *string      `json:"voice,omitempty"`
+	LocalVoice  *string      `json:"local_voice,omitempty"`
 	Aspect      *string      `json:"aspect,omitempty"`
 	Resolution  *string      `json:"resolution,omitempty"`
 }
@@ -102,7 +103,7 @@ func (s *Store) PatchPreferences(patch []byte) (Preferences, error) {
 		!changes.Transcriber.valid("transcriber") || !changes.Synthesizer.valid("synthesizer") {
 		return Preferences{}, ErrInvalidPreferences
 	}
-	for _, value := range []*string{changes.Voice, changes.Aspect, changes.Resolution} {
+	for _, value := range []*string{changes.Voice, changes.LocalVoice, changes.Aspect, changes.Resolution} {
 		if value != nil && !validModelID(*value) {
 			return Preferences{}, ErrInvalidPreferences
 		}

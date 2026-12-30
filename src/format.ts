@@ -1,4 +1,4 @@
-import type { Info } from './api';
+import type { Info, Inspection } from './api';
 
 
 export function formatTokens(n?: number): string {
@@ -52,7 +52,12 @@ export const architectures: Record<string, string> = {
   mistral5_nano: 'Mistral 5 Nano',
   inkling2_loop: 'Inkling 2',
   QwenImage21Pipeline: 'Qwen-Image 2.1',
-  chatterbox_turbo: 'Chatterbox Turbo',
+  voxtral_tts: 'Voxtral TTS',
+  voxtral_realtime: 'Voxtral Realtime',
+  mistral_contrastive: 'Mistral Multimodal Embed',
+  JinaEmbeddingsV5OmniModel: 'Jina Embeddings',
+  JinaForRanking: 'Jina Reranker',
+  JinaDecisionV1ForDecision: 'Jina Decision',
   whisper: 'Whisper',
 };
 
@@ -67,17 +72,13 @@ export function formatContext(tokens: number): string {
   return tokens.toLocaleString();
 }
 
-interface Sizes {
-  bits: number[];
-  image_generation?: boolean;
-  speech_generation?: boolean;
-  transcription?: boolean;
-  weight_bytes: Record<string, number>;
-  experts4?: Record<string, number>;
-  group_savings?: number;
-  contexts: { tokens: number; kv_bytes: Record<string, number> }[];
-  assistant_bytes?: number;
-  predictor_bytes?: number;
+type SourceModel = Pick<Inspection, 'speech_generation' | 'transcription' | 'embeddings' | 'reranking'>;
+type Sizes = SourceModel & Pick<Inspection, 'bits' | 'image_generation' | 'weight_bytes' | 'experts4' | 'group_savings' |
+  'contexts' | 'assistant_bytes' | 'predictor_bytes'>;
+
+/** These operations have no configurable decoder, KV cache or predictor. */
+export function sourceOnly(m: SourceModel) {
+  return !!(m.speech_generation || m.transcription || m.embeddings || m.reranking);
 }
 
 interface Choice {
@@ -93,7 +94,7 @@ interface Choice {
 
 /** Weights, KV cache and draft model at a context length; mirrors Inspection.MemoryBytes. */
 export function estimateMemory(sizes: Sizes, choice: Choice, tokens: number): number {
-  if (sizes.speech_generation || sizes.transcription) return sizes.weight_bytes[0] ?? 0;
+  if (sourceOnly(sizes)) return sizes.weight_bytes[0] ?? 0;
   const bits = sizes.image_generation && choice.backend === 'cpu' ? 0 : choice.bits;
   let bytes = sizes.weight_bytes[bits] || sizes.weight_bytes[sizes.bits[0]] || 0;
   const mixed = sizes.experts4?.[bits];

@@ -15,12 +15,12 @@ import (
 
 func TestKnownSnapshots(t *testing.T) {
 	m := New(t.TempDir(), nil)
-	known := map[string]bool{}
+	known := map[string]string{}
 	for _, s := range m.snapshots {
-		if known[s.id()] || len(s.revision) != 40 || s.size < 1e9 {
+		if known[s.id()] != "" || len(s.revision) != 40 || s.size < 1e9 {
 			t.Fatalf("invalid snapshot %s", s.id())
 		}
-		known[s.id()] = true
+		known[s.id()] = s.task()
 		base, gpu := s.weightSizes()
 		if base <= 0 || base > s.size || gpu >= base || (gpu > 0) != strings.HasPrefix(s.id(), "Qwen-Image-") {
 			t.Errorf("review the weight estimate for %s at %s: base=%d, gpu=%d", s.repo, s.revision, base, gpu)
@@ -45,12 +45,20 @@ func TestKnownSnapshots(t *testing.T) {
 			if !files["config.json"] || !files["tokenizer.json"] || !files["model.safetensors.index.json"] {
 				t.Errorf("incomplete Gemma snapshot %s", s.id())
 			}
-		case s.id() == "chatterbox-turbo":
-			const perth = "perth_net_250000.pth.tar"
-			if !files["t3_turbo_v1.safetensors"] || !files["conds.pt"] || !files[perth] ||
-				s.fileURL("test", perth) != "https://raw.githubusercontent.com/resemble-ai/Perth/ff1c8ac55a976971245cdd53c18d6131ca00d993/src/perth/perth_net/pretrained/implicit/"+perth ||
-				s.fileURL("test", "conds.pt") != "test/ResembleAI/chatterbox-turbo/resolve/"+s.revision+"/conds.pt" {
-				t.Error("missing Chatterbox weights, built-in voice or pinned Perth checkpoint")
+		case s.task() == "speech":
+			if !files["params.json"] || !files["consolidated.safetensors"] || !files["tekken.json"] ||
+				!files["voice_embedding/casual_male.pt"] || len(files) != 23 {
+				t.Error("missing Voxtral weights, tokenizer or preset voices")
+			}
+		case s.id() == "Voxtral-Mini-4B-Realtime-2602":
+			if !files["processor_config.json"] || !files["tekken.json"] || !files["model.safetensors"] {
+				t.Error("missing Voxtral Realtime weights or configuration")
+			}
+		case s.id() == "jina-embeddings-v5.1-omni-small":
+			for _, task := range []string{"retrieval", "text-matching", "classification", "clustering"} {
+				if !files["adapters/"+task+"/adapter_model.safetensors"] || !files["adapters/"+task+"/adapter_config.json"] {
+					t.Errorf("missing Jina %s adapter", task)
+				}
 			}
 		case s.id() == "whisper-large-v3-turbo":
 			if !files["model.safetensors"] || !files["tokenizer.json"] || !files["generation_config.json"] {
@@ -58,12 +66,16 @@ func TestKnownSnapshots(t *testing.T) {
 			}
 		}
 	}
-	if len(known) != 16 || !known["chatterbox-turbo"] || !known["whisper-large-v3-turbo"] {
-		t.Fatalf("known snapshots: %v", known)
-	}
-	for _, id := range []string{"gemma-4-26B-A4B-it", "gemma-4-31B-it", "Gemma-4-26B-A4B-NVFP4", "Gemma-4-31B-IT-NVFP4", "Qwen4-35B-A3B-NVFP4"} {
-		if !known[id] {
-			t.Errorf("missing snapshot %s", id)
+	for id, task := range map[string]string{
+		"Voxtral-4B-TTS-2603": "speech", "Voxtral-Mini-4B-Realtime-2602": "transcribe", "whisper-large-v3-turbo": "transcribe",
+		"Mistral-Multimodal-Embed-1B": "embed", "jina-embeddings-v5.1-omni-small": "embed",
+		"jina-reranker-v3.5": "rerank", "jina-decision-v1": "decide",
+		"gemma-4-26B-A4B-it": "generate", "gemma-4-31B-it": "generate", "Gemma-4-26B-A4B-NVFP4": "generate",
+		"Gemma-4-31B-IT-NVFP4": "generate", "Qwen4-35B-A3B-NVFP4": "generate",
+		"chatterbox-turbo": "",
+	} {
+		if known[id] != task {
+			t.Errorf("snapshot %s has task %q, want %q", id, known[id], task)
 		}
 	}
 	if !errors.Is(m.Start("../other"), ErrUnknown) {
@@ -75,6 +87,8 @@ func TestKnownSnapshots(t *testing.T) {
 }
 
 func smallSnapshot(t *testing.T) snapshot {
+	t.Setenv("HF_HUB_CACHE", t.TempDir())
+	t.Setenv("HF_HUB_OFFLINE", "0")
 	t.Helper()
 	body := fmt.Sprintf("Qwen/Qwen-Image-test revision\n2 model_index.json %x\n6 vae/weights %x\n", sha256.Sum256([]byte("{}")), sha256.Sum256([]byte("abcdef")))
 	s, err := parse(strings.NewReader(body))
@@ -168,11 +182,15 @@ func TestPauseResumeAndPublish(t *testing.T) {
 func TestFailedVerificationAndRetry(t *testing.T) {
 	s := smallSnapshot(t)
 	dir := t.TempDir()
+	// A failed shard cancels its peers. Seed the completed file so this
+	// assertion is independent of which worker runs first.
+	if err := os.Mkdir(filepath.Join(dir, s.staging()), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, s.staging(), "model_index.json"), []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if strings.HasSuffix(r.URL.Path, "model_index.json") {
-			fmt.Fprint(w, "{}")
-			return
-		}
 		if r.Header.Get("Range") == "" {
 			fmt.Fprint(w, "broken")
 			return

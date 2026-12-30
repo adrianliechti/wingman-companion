@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Check, PackagePlus, RotateCcw, ShieldCheck, Trash2 } from 'lucide-react';
 import { api, type Info, type Inspection, type LocalOptions, type PackageAction, type Provider } from '../api';
-import { architectureName, autoContext, estimateMemory, formatBytes, formatContext } from '../format';
+import { architectureName, autoContext, estimateMemory, formatBytes, formatContext, sourceOnly } from '../format';
 import { runtimeOptions, storedLayout } from '../packaging';
 import { computer } from '../recommend';
 import { MemoryUse, ModelAdvice } from './ModelAdvice';
@@ -108,9 +108,7 @@ export function LocalModelDialog({
       onSave({
         ...(provider ?? { id: '', type: 'local' }),
         type: 'local',
-        local: speech
-          ? { model: options.model, path: options.path, architecture: arch, backend, idle_timeout: options.idle_timeout, bits: 0 }
-          : { ...options, architecture: arch },
+        local: { ...options, architecture: arch, backend },
       }),
     );
 
@@ -120,8 +118,8 @@ export function LocalModelDialog({
   const budget = info?.memory.budget;
   const backend = options.backend ?? info?.backend ?? 'cpu';
   const pc = computer(info, backend);
-  const speech = inspection?.supported && (inspection.speech_generation || inspection.transcription) ? inspection : undefined;
-  const language = inspection?.supported && !inspection.image_generation && !speech ? inspection : undefined;
+  const source = inspection?.supported && sourceOnly(inspection) ? inspection : undefined;
+  const language = inspection?.supported && !inspection.image_generation && !source ? inspection : undefined;
   const auto = language ? autoContext(language, options, budget) : 0;
   const context = options.context || auto;
   const memory = inspection?.supported ? estimateMemory(inspection, options, context) : 0;
@@ -234,7 +232,7 @@ export function LocalModelDialog({
           <Field
             label="Name"
             hint={<span className="[@media(max-height:460px)]:hidden">
-              {architectureName(arch)}{inspection.vision && ' with vision'}. Apps use this name to pick the model.
+              {architectureName(arch)}{inspection.vision && !inspection.embeddings && ' with vision'}. Apps use this name to pick the model.
             </span>}
           >
             <input className="input" value={options.model} onChange={(e) => set({ model: e.target.value })} spellCheck={false} />
@@ -262,13 +260,23 @@ export function LocalModelDialog({
           </>
         )}
 
-        {speech && (
+        {source && (
           <>
             <p className="hint">
-              {speech.speech_generation
-                ? 'Reads English text aloud. ' + (speech.watermark ? 'Includes the Perth audio watermark.' : 'This copy has no Perth watermark.')
-                : 'Transcribes recordings and detects the spoken language automatically.'}
-              {speech.sample_rate && ` Uses ${speech.sample_rate / 1000} kHz mono audio.`}
+              {source.speech_generation && (
+                <>Generates multilingual speech with {source.voices?.length ?? 0} preset voices. Voxtral TTS is licensed for noncommercial use.</>
+              )}
+              {source.transcription && (
+                source.streaming_transcription
+                  ? 'Transcribes streaming audio or recordings. Language detection is automatic.'
+                  : 'Transcribes recordings with automatic language detection or a language you specify.'
+              )}
+              {source.sample_rate && ` Uses ${source.sample_rate / 1000} kHz mono audio.`}
+              {source.embeddings && (
+                <>Creates {source.dimensions}-dimensional vectors for text, images{source.audio ? ', video and audio' : ' and video'} at <code>/v1/embeddings</code>.
+                  {source.tasks?.length && ` Tasks include ${source.tasks.join(', ')}.`}</>
+              )}
+              {source.reranking && <>Ranks documents by relevance to a query at <code>/v1/rerank</code>.</>}
             </p>
             <div className="grid gap-4 sm:grid-cols-2">
               {device}
@@ -281,6 +289,7 @@ export function LocalModelDialog({
 
         {language && (
           <>
+            {language.decisions && <p className="hint">Scores binary, choice and rating questions about text or JSON at <code>/v1/decisions</code>.</p>}
             <div className="grid gap-4 sm:grid-cols-2">
               <Field label="Context length">
                 <Select value={options.context ?? 0} options={contextOptions} onChange={(v) => set({ context: v })} />
@@ -348,11 +357,11 @@ export function LocalModelDialog({
               )}
               {backend !== 'cpu' && (language.predictor || language.assistant) && (
                 <SwitchField
-                  label="Speculative decoding"
+                  label={language.assistant ? 'DFlash-2 speculative decoding' : 'Speculative decoding'}
                   hint={
                     language.predictor
                       ? `Drafts several tokens at once with the ${arch === 'inkling2_loop' ? 'DSpark predictor' : 'built-in predictor'}. GPU only.`
-                      : `Drafts several tokens at once with the DFlash-2 assistant next to the model${
+                      : `Checks up to seven proposals per step with the matching assistant${
                           language.assistant_bytes ? `, about ${formatBytes(language.assistant_bytes)} more memory` : ''
                         }.`
                   }

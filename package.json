@@ -10,23 +10,23 @@
     "preview": "vite preview"
   },
   "dependencies": {
-    "@tanstack/ai": "^1.15.0",
+    "@tanstack/ai": "^1.16.0",
     "@tanstack/ai-client": "^1.6.0",
     "@tanstack/ai-openai": "^1.5.0",
     "@tanstack/ai-react": "^1.5.0",
-    "@tanstack/charts": "^1.5.1",
-    "lucide-react": "^1.61.0",
+    "@tanstack/charts": "^1.7.2",
+    "lucide-react": "^1.97.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1"
   },
   "devDependencies": {
-    "@tailwindcss/vite": "^4.3.3",
-    "@types/node": "^26.6.5",
-    "@types/react": "^19.3.0",
+    "@tailwindcss/vite": "^4.3.5",
+    "@types/node": "^26.6.12",
+    "@types/react": "^19.3.4",
     "@types/react-dom": "^19.3.0",
-    "@vitejs/plugin-react": "^6.1.2",
-    "tailwindcss": "^4.3.3",
-    "typescript": "^7.0.2",
-    "vite": "^8.3.5"
+    "@vitejs/plugin-react": "^6.4.0",
+    "tailwindcss": "^4.3.5",
+    "typescript": "^7.1.2",
+    "vite": "^8.4.6"
   }
 }

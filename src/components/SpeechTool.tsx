@@ -15,7 +15,7 @@ export function SpeechTool({ model, preferences, text, setText }: {
   const transcribing = model.type === 'transcriber';
   const file = useRef<HTMLInputElement>(null);
   const editor = useRef<HTMLTextAreaElement>(null);
-  const speech = useSpeechOutput(transcribing ? undefined : model, preferences.voice);
+  const speech = useSpeechOutput(transcribing ? undefined : model, preferences.voice(model));
   const generating = speech.output && !speech.output.audio && !speech.output.error;
   const job = useTranscription(transcribing ? model : undefined, (transcript) => {
     setText(text ? text.trimEnd() + '\n' + transcript : transcript);
@@ -42,7 +42,7 @@ export function SpeechTool({ model, preferences, text, setText }: {
             {model.kind === 'remote'
               ? `${transcribing ? 'Audio' : 'Text'} goes to ${model.provider} when you ${transcribing ? 'transcribe' : 'generate speech'}.`
               : transcribing ? 'Record or drop an audio file. The language is detected on this device.'
-              : 'Enter English text to generate speech on this device.'}
+              : 'Enter text to generate speech on this device.'}
           </span>
         </div>
       </div>
@@ -97,9 +97,9 @@ export function SpeechTool({ model, preferences, text, setText }: {
           )
         ) : (
           <>
-            {model.kind === 'remote' && (
+            {preferences.voice(model) && (
               <label className="flex items-center gap-2">
-                <span className="label">Voice</span><VoiceSelect speech={preferences} />
+                <span className="label">Voice</span><VoiceSelect speech={preferences} model={model} />
               </label>
             )}
             <div className="min-w-0 flex-1">

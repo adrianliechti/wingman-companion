@@ -26,6 +26,7 @@ func TestPreferencesAcrossWindowsAndRestarts(t *testing.T) {
 		`{"transcriber":{"id":"whisper","type":"transcriber","kind":"local","provider":"Local"}}`,
 		`{"synthesizer":{"id":"tts","type":"synthesizer","kind":"remote","provider":"Test Cloud"}}`,
 		`{"voice":"cedar"}`,
+		`{"local_voice":"de_female"}`,
 		`{"aspect":"16:9","resolution":"1K"}`,
 	}
 	var wg sync.WaitGroup
@@ -60,12 +61,13 @@ func TestPreferencesAcrossWindowsAndRestarts(t *testing.T) {
 		saved.ToolModel == nil || saved.ToolModel.ID != "qwen-image" ||
 		saved.Transcriber == nil || saved.Transcriber.ID != "whisper" ||
 		saved.Synthesizer == nil || saved.Synthesizer.ID != "tts" ||
-		saved.Voice == nil || *saved.Voice != "cedar" || saved.Aspect == nil || *saved.Aspect != "16:9" ||
+		saved.Voice == nil || *saved.Voice != "cedar" || saved.LocalVoice == nil || *saved.LocalVoice != "de_female" ||
+		saved.Aspect == nil || *saved.Aspect != "16:9" ||
 		saved.Resolution == nil || *saved.Resolution != "1K" {
 		t.Fatalf("lost settings across restart: %d %s", code, body)
 	}
 	code, body = call(t, s, "PATCH", "/api/preferences", `{"tool_model":null,"voice":null}`)
-	if code != 200 || strings.Contains(body, "tool_model") || strings.Contains(body, "voice") || !strings.Contains(body, "qwen4-35b-a3b") {
+	if code != 200 || strings.Contains(body, "tool_model") || strings.Contains(body, `"voice"`) || !strings.Contains(body, "de_female") || !strings.Contains(body, "qwen4-35b-a3b") {
 		t.Fatalf("partial reset: %d %s", code, body)
 	}
 }

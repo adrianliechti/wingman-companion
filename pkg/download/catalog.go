@@ -29,10 +29,11 @@ type file struct {
 	size            int64
 }
 
-func (s snapshot) id() string      { return path.Base(s.repo) }
-func (s snapshot) staging() string { return "." + s.id() + "-" + s.revision + ".partial" }
+func (s snapshot) id() string       { return path.Base(s.repo) }
+func (s snapshot) staging() string  { return "." + s.id() + "-" + s.revision + ".partial" }
+func (f file) pendingCache() string { return filepath.FromSlash(f.name) + ".from-cache" }
 
-// Approximate minimum decoder bytes for the pinned chat releases. Use
+// Approximate minimum decoder bytes for the pinned releases. Use
 // wingman inspect on the original snapshot when updating a pin. A new
 // revision with the same name must never inherit an old measurement.
 // These exclude context, vision, the predictor and temporary buffers.
@@ -47,19 +48,42 @@ var decoderSizes = map[string]int64{
 	"8b1fcd46eae2d962c3ccdab0d1dc929990ac2a07": 53.62e9,        // Mistral 5 Nano, INT8 dense layers
 	"a40eef960bfbb0afd41ced4ba1fc168f46d968bf": 14_367_468_544, // Muse INT4
 	"10be8b0abc62ea899ac715f7d9ad29517b203604": 15_673_099_536, // Muse NVFP4
+	"906212586beb86beec4c089b5ddaa214bbcf8294": 14.4e9,         // Jina Decision, estimated from its Gemma 4 26B INT4 backbone
+}
+
+// The catalog identifies a task before any weights are installed. Once a
+// folder exists, engine.Inspect determines its capabilities even if renamed.
+func (s snapshot) task() string {
+	switch id := s.id(); id {
+	case "Voxtral-4B-TTS-2603":
+		return "speech"
+	case "Voxtral-Mini-4B-Realtime-2602", "whisper-large-v3-turbo":
+		return "transcribe"
+	case "Mistral-Multimodal-Embed-1B", "jina-embeddings-v5.1-omni-small":
+		return "embed"
+	case "jina-reranker-v3.5":
+		return "rerank"
+	case "jina-decision-v1":
+		return "decide"
+	default:
+		if strings.HasPrefix(id, "Qwen-Image-") {
+			return "image"
+		}
+		if strings.HasSuffix(id, "-assistant") {
+			return "assistant"
+		}
+		return "generate"
+	}
 }
 
 func (s snapshot) weightSizes() (base, gpu int64) {
-	if n := decoderSizes[s.revision]; n > 0 {
-		return n, 0
-	}
-	if !strings.HasPrefix(s.id(), "Qwen-Image-") && !strings.HasSuffix(s.id(), "-assistant") &&
-		s.id() != "chatterbox-turbo" && s.id() != "whisper-large-v3-turbo" {
-		return 0, 0
+	switch s.task() {
+	case "generate", "decide":
+		return decoderSizes[s.revision], 0
 	}
 	var diffusion int64
 	for _, f := range s.files {
-		if strings.HasSuffix(f.name, ".safetensors") || strings.HasSuffix(f.name, ".pth.tar") {
+		if strings.HasSuffix(f.name, ".safetensors") {
 			base += f.size
 			if strings.HasPrefix(f.name, "transformer/") {
 				diffusion += f.size
@@ -158,11 +182,9 @@ func parse(r io.Reader) (snapshot, error) {
 		if _, err := hex.DecodeString(f.sha); err != nil || len(f.sha) != 64 || f.size <= 0 {
 			return s, fmt.Errorf("invalid manifest entry for %s", f.path)
 		}
-		// Keep the Diffusers tree. Qwen4 uses tokenizer-compat at the root.
-		f.name = f.path
-		if !strings.HasPrefix(s.repo, "Qwen/Qwen-Image-") {
-			f.name = path.Base(f.path)
-		}
+		// Only Qwen4's compatibility tokenizer moves to the root. Preserve
+		// the Diffusers tree, Voxtral voice embeddings and Jina adapters.
+		f.name = strings.TrimPrefix(f.path, "tokenizer-compat/")
 		s.files = append(s.files, f)
 		s.size += f.size
 	}

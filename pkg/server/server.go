@@ -115,7 +115,7 @@ func (s *Server) handleInfo(w http.ResponseWriter, r *http.Request) {
 		"settings_path": s.opts.Settings.Path(),
 		"models_dir":    s.opts.Models.Dir,
 		"memory":        local.SystemMemory(s.opts.Settings.Get().Engine.MemoryPercent()),
-		"backend":       settings.DefaultBackend(),
+		"backend":       local.DefaultBackend(),
 		"gpu":           local.SystemGPU(),
 	})
 }
@@ -362,11 +362,12 @@ func (s *Server) discovered() map[string]any {
 	found := s.opts.Models.Scan()
 	current, external := s.opts.Models.Configured(s.opts.Settings.Get(), found)
 	effective := local.WithDiscovered(current, found)
+	budget := local.SystemMemory(current.Engine.MemoryPercent()).Budget
 
 	models := []discovered{}
 
 	for _, f := range found {
-		d := discovered{Found: f, Defaults: local.DefaultLocal(f)}
+		d := discovered{Found: f, Defaults: local.DefaultLocal(f, budget)}
 
 		for _, p := range current.Providers {
 			if p.Type == settings.TypeLocal && p.Local != nil && filepath.Clean(p.Local.Path) == filepath.Clean(f.Path) {

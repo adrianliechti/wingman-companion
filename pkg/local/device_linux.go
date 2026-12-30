@@ -26,5 +26,8 @@ import "C"
 func probeGPU() *GPU {
 	var name [256]C.char
 	memory := C.cudaMemory(&name[0], C.int(len(name)))
+	if name[0] == 0 && memory == 0 {
+		return nil
+	}
 	return &GPU{Backend: "cuda", Name: C.GoString(&name[0]), Memory: int64(memory)}
 }

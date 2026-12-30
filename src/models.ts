@@ -3,7 +3,7 @@ import type { GatewayModel, Preferences } from './api';
 const words: Record<string, string> = {
   o1: 'o1', o3: 'o3', o4: 'o4', gpt: 'GPT', mai: 'MAI', glm: 'GLM', aws: 'AWS',
   github: 'GitHub', openai: 'OpenAI', deepseek: 'DeepSeek', vl: 'VL', oss: 'OSS',
-  tts: 'TTS', stt: 'STT', asr: 'ASR', gguf: 'GGUF', mlx: 'MLX', nvfp4: 'NVFP4',
+  tts: 'TTS', stt: 'STT', asr: 'ASR', gguf: 'GGUF', mlx: 'MLX', nvfp4: 'NVFP4', int4: 'INT4',
 };
 
 const snapshot = /-(\d{4}-\d{2}-\d{2}|\d{8})$/;
@@ -56,4 +56,29 @@ export function rememberModel(model: GatewayModel): Preferences {
   return model.type === 'completer'
     ? { chat_model: modelChoice(model), tool_model: null }
     : { tool_model: modelChoice(model) };
+}
+
+// The gateway maps the remote voice names to the corresponding cloud voices.
+// Local presets come from the installed checkpoint and can vary by model.
+const cloudVoices = ['alloy', 'ash', 'ballad', 'coral', 'echo', 'fable', 'nova', 'onyx', 'sage', 'shimmer', 'verse', 'marin', 'cedar'];
+const voiceLanguages: Record<string, string> = {
+  ar: 'Arabic', de: 'German', es: 'Spanish', fr: 'French', hi: 'Hindi', it: 'Italian', nl: 'Dutch', pt: 'Portuguese',
+};
+
+export function voiceOptions(model: GatewayModel) {
+  const voices = model.kind === 'local' ? model.voices ?? [] : cloudVoices;
+  return voices.map((value) => {
+    const [name, ...parts] = value.split('_');
+    const title = voiceLanguages[name] ?? name[0].toUpperCase() + name.slice(1);
+    return { value, label: [title, ...parts].join(' ') };
+  });
+}
+
+export function selectedVoice(model: GatewayModel | undefined, prefs: Preferences) {
+  if (!model) return;
+  const local = model.kind === 'local';
+  const voices = local ? model.voices ?? [] : cloudVoices;
+  const saved = local ? prefs.local_voice : prefs.voice;
+  if (saved && voices.includes(saved)) return saved;
+  return local && voices.includes('casual_male') ? 'casual_male' : voices[0];
 }

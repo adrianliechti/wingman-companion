@@ -50,7 +50,7 @@ export function ChatWindow({ entry, warning, ...initial }: InitialPreferences & 
   const [speechText, setSpeechText] = useState('');
   const [speechDraft, setSpeechDraft] = useState(0);
   const [inputBusy, setInputBusy] = useState(false);
-  const readAloud = useSpeechOutput(model?.type === 'completer' && !inputBusy ? speech.synthesizer : undefined, speech.voice);
+  const readAloud = useSpeechOutput(model?.type === 'completer' && !inputBusy ? speech.synthesizer : undefined, speech.voice(speech.synthesizer));
   useLayoutEffect(() => readAloud.stop, [model?.id, readAloud.stop]);
 
   const conversation = useConversation();

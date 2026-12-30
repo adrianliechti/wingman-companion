@@ -42,6 +42,8 @@ export interface GatewayModel {
   provider: string;
   kind: 'local' | 'remote';
   vision?: boolean;
+  voices?: string[];
+  streaming_transcription?: boolean;
 }
 
 export interface GatewayStatus {
@@ -130,6 +132,7 @@ export interface Preferences {
   transcriber?: GatewayModel | null;
   synthesizer?: GatewayModel | null;
   voice?: string | null;
+  local_voice?: string | null;
   aspect?: string | null;
   resolution?: string | null;
 }
@@ -144,7 +147,15 @@ export interface Inspection {
   speech_generation?: boolean;
   transcription?: boolean;
   sample_rate?: number;
-  watermark?: boolean;
+  streaming_transcription?: boolean;
+  voices?: string[];
+  embeddings?: boolean;
+  reranking?: boolean;
+  decisions?: boolean;
+  dimensions?: number;
+  audio?: boolean;
+  video?: boolean;
+  tasks?: string[];
   suggested_model: string;
   assistant?: string;
   predictor: boolean;
@@ -194,6 +205,9 @@ export interface DiscoveredList {
 export interface DownloadModel {
   id: string;
   repo: string;
+  task: 'generate' | 'image' | 'speech' | 'transcribe' | 'embed' | 'rerank' | 'decide' | 'assistant';
+  cached_bytes?: number;
+  offline?: boolean;
   weight_bytes?: number;
   gpu_weight_bytes?: number;
   size: number;

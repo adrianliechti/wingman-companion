@@ -1,6 +1,6 @@
 // Package local serves wingman-engine checkpoints on demand, like Ollama or
-// LM Studio. Language and speech models can stay loaded between requests. Image
-// generators reserve memory only while processing requests.
+// LM Studio. Image generators reserve memory only while processing requests.
+// Other models can stay loaded between requests.
 package local
 
 import (
@@ -42,6 +42,11 @@ type Engine interface {
 	enginelocal.Generator
 	StreamsThinking() bool
 	Synthesize(context.Context, engine.SpeechRequest) (engine.SpeechResult, error)
+	SynthesizeStream(context.Context, engine.SpeechRequest) iter.Seq2[engine.SpeechResult, error]
+	TranscribeStream(context.Context, engine.TranscribeRequest, iter.Seq2[[]float32, error]) iter.Seq2[string, error]
+	Embed(context.Context, engine.EmbedRequest) (engine.EmbedResult, error)
+	Rerank(context.Context, engine.RerankRequest) (engine.RerankResult, error)
+	Decide(context.Context, engine.DecisionRequest) (engine.DecisionResult, error)
 	Transcribe(context.Context, engine.TranscribeRequest) (engine.Transcription, error)
 	Close()
 }
@@ -50,17 +55,16 @@ type Engine interface {
 type Opener func(dir string, opts engine.Options) (Engine, error)
 
 type Config struct {
-	Model            string
-	Path             string
-	LinkTarget       string
-	WeightLayout     string
-	Options          engine.Options
-	Vision           bool
-	ImageGeneration  bool
-	SpeechGeneration bool
-	Transcription    bool
-	Watermark        bool
-	MemoryBytes      int64 // estimated weights and context cache, zero if unknown
+	Model                  string
+	Path                   string
+	LinkTarget             string
+	WeightLayout           string
+	Options                engine.Options
+	Vision                 bool
+	Task                   string // engine operation, defaults to generate
+	StreamingTranscription bool
+	Voices                 []string
+	MemoryBytes            int64 // estimated weights and context cache, zero if unknown
 
 	// IdleTimeout unloads the model after this long without requests;
 	// zero keeps it loaded.
@@ -167,9 +171,12 @@ func (m *Manager) Sync(budget int64, configs []Config) {
 		}
 		order = append(order, cfg.Model)
 
-		if cfg.SpeechGeneration || cfg.Transcription {
-			// Older settings may have treated this folder as a language model.
-			// Speech engines take only a device, with fixed context and weights.
+		switch cfg.Task {
+		case "":
+			cfg.Task = "generate"
+		case "speech", "transcribe", "embed", "rerank":
+			// A folder previously configured as a chat model may still
+			// have stale decoder, KV or predictor options.
 			cfg.Options = engine.Options{Backend: cfg.Options.Backend}
 			cfg.AutoContext = nil
 		}
@@ -183,7 +190,7 @@ func (m *Manager) Sync(budget int64, configs []Config) {
 		}
 
 		lm := &Model{m: m, cfg: cfg, state: StateUnloaded}
-		if cfg.ImageGeneration {
+		if cfg.Task == "image" {
 			lm.renderer = enginelocal.NewRenderer(cfg.Path, cfg.Options.Backend, cfg.Options.Bits)
 		}
 		next[cfg.Model] = lm
@@ -205,8 +212,8 @@ func (m *Manager) Sync(budget int64, configs []Config) {
 
 func sameEngine(a, b Config) bool {
 	return a.Path == b.Path && a.LinkTarget == b.LinkTarget && a.WeightLayout == b.WeightLayout && a.Options == b.Options &&
-		a.ImageGeneration == b.ImageGeneration && a.Vision == b.Vision &&
-		a.SpeechGeneration == b.SpeechGeneration && a.Transcription == b.Transcription && a.Watermark == b.Watermark
+		a.Task == b.Task && a.Vision == b.Vision &&
+		a.StreamingTranscription == b.StreamingTranscription && slices.Equal(a.Voices, b.Voices)
 }
 
 // retireLocked releases a removed model as soon as nothing uses it.
@@ -591,10 +598,9 @@ type loadAttempt struct {
 
 // Model is a configured local checkpoint. All tasks share one memory budget.
 type Model struct {
-	m             *Manager
-	cfg           Config
-	renderer      provider.Renderer
-	warnWatermark sync.Once
+	m        *Manager
+	cfg      Config
+	renderer provider.Renderer
 
 	state    State
 	err      error
@@ -620,7 +626,7 @@ func (lm *Model) ID() string {
 
 func (lm *Model) Complete(ctx context.Context, messages []provider.Message, options *provider.CompleteOptions) iter.Seq2[*provider.Completion, error] {
 	return func(yield func(*provider.Completion, error) bool) {
-		if lm.renderer != nil || lm.cfg.SpeechGeneration || lm.cfg.Transcription {
+		if lm.cfg.Task != "generate" {
 			yield(nil, errors.New("model does not generate chat completions"))
 			return
 		}

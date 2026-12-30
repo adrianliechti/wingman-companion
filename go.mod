@@ -3,11 +3,13 @@ module github.com/adrianliechti/wingman-companion
 go 1.27.5
 
 require (
-	github.com/adrianliechti/go-shell v0.1.13-0.20261225114306-633994d4832e
-	github.com/adrianliechti/wingman v0.0.0-20261223075955-732f3016febb
-	github.com/adrianliechti/wingman-engine v0.0.0-20261224165532-21749e6d5294
-	github.com/adrianliechti/wingman-engine/server v0.0.0-20261224165532-21749e6d5294
+	github.com/adrianliechti/go-shell v0.1.13-0.20261230105705-dcf0fdbcb89f
+	github.com/adrianliechti/wingman v0.0.0-20261226200146-00d403ce0563
+	github.com/adrianliechti/wingman-engine v0.0.0-20261230153550-8d1c2d58ba63
+	github.com/adrianliechti/wingman-engine/server v0.0.0-20261230153550-8d1c2d58ba63
+	github.com/go-chi/chi/v5 v5.5.0
 	github.com/gorilla/websocket v1.5.4-0.20250319132907-e064f32e3674
+	golang.org/x/sync v0.25.0
 	golang.org/x/sys v0.51.0
 )
 
@@ -47,7 +49,6 @@ require (
 	github.com/coreos/go-oidc/v3 v3.22.0 // indirect
 	github.com/decred/dcrd/dcrec/secp256k1/v4 v4.4.1 // indirect
 	github.com/felixge/httpsnoop v1.1.0 // indirect
-	github.com/go-chi/chi/v5 v5.5.0 // indirect
 	github.com/go-chi/cors v1.2.2 // indirect
 	github.com/go-jose/go-jose/v4 v4.1.9 // indirect
 	github.com/go-logr/logr v1.4.4 // indirect
@@ -62,8 +63,6 @@ require (
 	github.com/googleapis/gax-go/v2 v2.27.1 // indirect
 	github.com/grpc-ecosystem/grpc-gateway/v2 v2.35.0 // indirect
 	github.com/invopop/jsonschema v0.14.0 // indirect
-	github.com/jchv/go-webview2 v0.0.0-20260205173254-56598839c808 // indirect
-	github.com/jchv/go-winloader v0.0.0-20250406163304-c1995be93bd1 // indirect
 	github.com/klauspost/compress v1.21.0 // indirect
 	github.com/lestrrat-go/blackmagic v1.0.4 // indirect
 	github.com/lestrrat-go/dsig v1.5.0 // indirect
@@ -73,7 +72,6 @@ require (
 	github.com/lestrrat-go/jwx/v3 v3.5.2 // indirect
 	github.com/lestrrat-go/option/v2 v2.0.0 // indirect
 	github.com/modelcontextprotocol/go-sdk v1.9.1 // indirect
-	github.com/nfnt/resize v0.0.0-20180221191011-83c6a9932646 // indirect
 	github.com/open-policy-agent/opa v1.23.3 // indirect
 	github.com/openai/openai-go/v4 v4.15.0 // indirect
 	github.com/pb33f/go-yaml v0.2.0 // indirect
@@ -82,7 +80,6 @@ require (
 	github.com/segmentio/encoding v0.5.4 // indirect
 	github.com/sirupsen/logrus v1.10.2 // indirect
 	github.com/standard-webhooks/standard-webhooks/libraries v1.4.2 // indirect
-	github.com/tc-hib/winres v0.3.1 // indirect
 	github.com/tidwall/gjson v1.22.1 // indirect
 	github.com/tidwall/match v1.2.2 // indirect
 	github.com/tidwall/pretty v1.3.2 // indirect
@@ -119,7 +116,6 @@ require (
 	golang.org/x/image v0.49.0 // indirect
 	golang.org/x/net v0.65.0 // indirect
 	golang.org/x/oauth2 v0.38.0 // indirect
-	golang.org/x/sync v0.25.0 // indirect
 	golang.org/x/text v0.45.0 // indirect
 	golang.org/x/time v0.16.0 // indirect
 	google.golang.org/api v0.319.0 // indirect

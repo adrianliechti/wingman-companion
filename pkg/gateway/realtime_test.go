@@ -1,12 +1,16 @@
 package gateway
 
 import (
+	"context"
+	"iter"
 	"net/http"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/adrianliechti/wingman-companion/pkg/activity"
+	"github.com/adrianliechti/wingman-companion/pkg/local"
+	engine "github.com/adrianliechti/wingman-engine"
 	"github.com/gorilla/websocket"
 )
 
@@ -118,5 +122,103 @@ func TestRealtimeWebSocket(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func (fakeEngine) TranscribeStream(_ context.Context, req engine.TranscribeRequest, chunks iter.Seq2[[]float32, error]) iter.Seq2[string, error] {
+	return func(yield func(string, error) bool) {
+		if chunks == nil {
+			if len(req.Audio) != 16000 {
+				yield("", engine.ErrInvalidRequest)
+				return
+			}
+			if yield("Hel", nil) {
+				yield("lo", nil)
+			}
+			return
+		}
+		n := 0
+		for audio, err := range chunks {
+			if err != nil {
+				yield("", err)
+				return
+			}
+			if n == 0 && !yield("Hel", nil) {
+				return
+			}
+			n += len(audio)
+		}
+		if n != 1600 {
+			yield("", engine.ErrInvalidRequest)
+			return
+		}
+		yield("lo", nil)
+	}
+}
+
+func TestLocalRealtimeTranscription(t *testing.T) {
+	s := testSettings()
+	s.Providers = nil
+	g, _, base := newTestGateway(t, s)
+	if err := g.ApplyWithDiscovered(s, []local.Found{{Name: "listener", Inspection: local.Inspection{
+		Path: "/models/vox", SuggestedModel: "listener", Supported: true, Transcription: true, StreamingTranscription: true,
+	}}}); err != nil {
+		t.Fatal(err)
+	}
+	ws := "ws" + strings.TrimPrefix(base, "http") + "/v1/realtime?intent=transcription"
+	conn, _, err := websocket.DefaultDialer.DialContext(t.Context(), ws, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+	send := func(event any) {
+		t.Helper()
+		if err := conn.WriteJSON(event); err != nil {
+			t.Fatal(err)
+		}
+	}
+	read := func(want string) map[string]any {
+		t.Helper()
+		var e map[string]any
+		if err := conn.ReadJSON(&e); err != nil {
+			t.Fatal(err)
+		}
+		if e["type"] != want {
+			t.Fatalf("want %s, got %v", want, e)
+		}
+		return e
+	}
+
+	read("session.created")
+	send(map[string]any{"type": "session.update", "session": map[string]any{"type": "transcription",
+		"audio": map[string]any{"input": map[string]any{"transcription": map[string]any{"model": "listener"}, "turn_detection": nil}},
+	}})
+	read("session.updated")
+	var last any
+	const transcript = "conversation.item.input_audio_transcription."
+	for range 2 {
+		// Split a 100 ms turn off the resampling boundary.
+		send(map[string]any{"type": "input_audio_buffer.append", "audio": make([]byte, 2386)})
+		first := read(transcript + "delta")
+		id := first["item_id"]
+		if first["delta"] != "Hel" || id == nil || id == last {
+			t.Fatalf("first event %v", first)
+		}
+		last = id
+		send(map[string]any{"type": "input_audio_buffer.append", "audio": make([]byte, 2414)})
+		send(map[string]any{"type": "input_audio_buffer.commit"})
+		if got := read("input_audio_buffer.committed"); got["item_id"] != id {
+			t.Fatal(got)
+		}
+		for _, kind := range []string{"created", "added", "done"} {
+			read("conversation.item." + kind)
+		}
+		if got := read(transcript + "delta"); got["delta"] != "lo" || got["item_id"] != id {
+			t.Fatal(got)
+		}
+		if got := read(transcript + "completed"); got["transcript"] != "Hello" || got["item_id"] != id {
+			t.Fatal(got)
+		}
 	}
 }

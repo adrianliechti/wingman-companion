@@ -85,3 +85,13 @@ test('package preview is abortable and cancellation is bound to its job ID', asy
     ['/api/local/package/abc%2Fdef', 'DELETE', undefined, undefined],
   ]);
 });
+
+test('an encoder or missing assistant cannot inherit stale speculation and decoder options', () => {
+  const old = { backend: 'metal', bits: 4, kv_bits: 8, context: 8192, assistant: '/draft', mtp: true, expert_cache_mib: 4096 };
+  const base = { path: '/a', model: 'a', idle_timeout: 120 };
+  assert.deepEqual(runtimeOptions({ embeddings: true, architecture: 'mistral_contrastive' }, { ...old, ...base }),
+    { ...base, backend: 'metal', bits: 0, architecture: 'mistral_contrastive' });
+  assert.equal(runtimeOptions({}, old).assistant, undefined);
+  assert.equal(runtimeOptions({ assistant: '/draft' }, old).assistant, '/draft');
+  assert.equal(runtimeOptions({ assistant: '/draft' }, { ...old, backend: 'cpu' }).assistant, undefined);
+});

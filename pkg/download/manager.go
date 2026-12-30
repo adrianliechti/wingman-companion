@@ -1,6 +1,7 @@
 package download
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -9,29 +10,31 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
-	"time"
 )
 
 type Model struct {
-	ID    string `json:"id"`
-	Repo  string `json:"repo"`
-	Size  int64  `json:"size"`
-	Bytes int64  `json:"bytes"`
-	State string `json:"state"` // available, downloading, paused, failed, installed, external, blocked
-	Error string `json:"error,omitempty"`
+	ID          string `json:"id"`
+	Repo        string `json:"repo"`
+	Task        string `json:"task"`
+	Size        int64  `json:"size"`
+	Bytes       int64  `json:"bytes"`
+	CachedBytes int64  `json:"cached_bytes,omitempty"` // bytes still needed that appear in the Hub cache
+	Offline     bool   `json:"offline,omitempty"`
+	State       string `json:"state"` // available, downloading, paused, failed, installed, external, blocked
+	Error       string `json:"error,omitempty"`
 
 	// Approximate smaller weight layouts before the model is installed.
 	WeightBytes    int64 `json:"weight_bytes,omitempty"`
 	GPUWeightBytes int64 `json:"gpu_weight_bytes,omitempty"` // diffusion packing
 }
 
-// Manager owns the transfer independently of the settings window. A single
-// writer keeps downloads from competing for bandwidth or the same files.
+// Manager installs one snapshot at a time independently of the settings window.
 type Manager struct {
 	dir       string
 	snapshots []snapshot
 	client    *http.Client
 	baseURL   string
+	hub       hubSettings
 	onInstall func()
 
 	mu       sync.Mutex
@@ -45,17 +48,22 @@ type Manager struct {
 func New(dir string, onInstall func()) *Manager {
 	return &Manager{
 		dir: dir, snapshots: catalog(), onInstall: onInstall, failures: make(map[string]string),
-		baseURL: "https://huggingface.co", client: &http.Client{Timeout: 6 * time.Hour},
+		baseURL: cmp.Or(os.Getenv("HF_ENDPOINT"), hubURL), hub: hubEnvironment(),
+		client: &http.Client{CheckRedirect: hubRedirect},
 	}
 }
 
 func (m *Manager) List() []Model {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	hub, _ := os.OpenRoot(m.hub.dir)
+	if hub != nil {
+		defer hub.Close()
+	}
 	var result []Model
 	for _, s := range m.snapshots {
 		id := s.id()
-		model := Model{ID: id, Repo: s.repo, Size: s.size, State: "available"}
+		model := Model{ID: id, Repo: s.repo, Task: s.task(), Size: s.size, State: "available", Offline: m.hub.offline}
 		model.WeightBytes, model.GPUWeightBytes = s.weightSizes()
 		dir := filepath.Join(m.dir, id)
 		if _, err := os.Lstat(dir); err == nil {
@@ -72,14 +80,27 @@ func (m *Manager) List() []Model {
 		} else if m.needsBase(id) {
 			model.State = "blocked"
 		}
-		stage := filepath.Join(m.dir, s.staging())
-		if info, err := os.Lstat(stage); err == nil && info.IsDir() && model.State != "installed" && model.State != "external" {
+		if model.State != "installed" && model.State != "external" {
+			stage := filepath.Join(m.dir, s.staging())
+			info, err := os.Lstat(stage)
+			partial := err == nil && info.IsDir()
 			for _, f := range s.files {
-				if st, err := os.Stat(filepath.Join(stage, f.name)); err == nil {
-					model.Bytes += min(st.Size(), f.size)
+				var n int64
+				if partial {
+					if st, err := os.Lstat(filepath.Join(stage, f.name)); err == nil && st.Mode().IsRegular() {
+						n = min(st.Size(), f.size)
+						model.Bytes += n
+					}
+				}
+				if n < f.size && s.cached(hub, f) != "" {
+					model.CachedBytes += f.size - n
+				} else if n < f.size && partial {
+					if st, err := os.Lstat(filepath.Join(stage, f.pendingCache())); err == nil && st.Mode().IsRegular() && st.Size() == f.size {
+						model.CachedBytes += f.size - n
+					}
 				}
 			}
-			if model.State == "available" {
+			if partial && model.State == "available" {
 				model.State = "paused"
 			}
 		}

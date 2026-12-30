@@ -163,7 +163,7 @@ func TestScannerRechecksDiffusersComponents(t *testing.T) {
 	f := found("Painting", true)
 	f.ImageGeneration = true
 	f.Architecture = "QwenImage21Pipeline"
-	if l := DefaultLocal(f); l.Bits != 0 || l.IdleTimeout != 0 || l.Context != 0 {
+	if l := DefaultLocal(f, 0); l.Bits != 0 || l.IdleTimeout != 0 || l.Context != 0 {
 		t.Fatalf("expected original weights and no text cache: %+v", l)
 	}
 }
@@ -185,7 +185,8 @@ func TestAssistantWithoutBaseIsNotAServedModel(t *testing.T) {
 func TestScannerFindsSpeechCheckpoints(t *testing.T) {
 	root := t.TempDir()
 	for _, marker := range []struct{ dir, name, content string }{
-		{"Speaker", "t3_turbo_v1.safetensors", ""},
+		{"Speaker", "params.json", `{"model_type":"voxtral_tts"}`},
+		{"Streaming", "config.json", `{"model_type":"voxtral_realtime"}`},
 		{"Listener", "config.json", `{"model_type":"whisper"}`},
 	} {
 		dir := filepath.Join(root, marker.dir)
@@ -199,7 +200,7 @@ func TestScannerFindsSpeechCheckpoints(t *testing.T) {
 	// The engine recognizes incomplete folders even when the user renamed
 	// them. They become servable only after all required files are present.
 	scan := NewScanner(root).Scan()
-	if len(scan) != 2 || scan[0].Architecture != "whisper" || scan[1].Architecture != "chatterbox_turbo" {
+	if len(scan) != 3 || scan[0].Architecture != "whisper" || scan[1].Architecture != "voxtral_tts" || scan[2].Architecture != "voxtral_realtime" {
 		t.Fatalf("detected checkpoints: %+v", scan)
 	}
 	if got := WithDiscovered(settings.Default(), scan); len(got.Providers) != 0 {
@@ -207,11 +208,11 @@ func TestScannerFindsSpeechCheckpoints(t *testing.T) {
 	}
 }
 
-func TestSpeechDefaultsAndEstimates(t *testing.T) {
-	for _, i := range []Inspection{{SpeechGeneration: true}, {Transcription: true}} {
+func TestSourceDefaultsAndEstimates(t *testing.T) {
+	for _, i := range []Inspection{{SpeechGeneration: true}, {Transcription: true}, {Embeddings: true}, {Reranking: true}} {
 		i.Supported = true
 		i.WeightBytes = map[int]int64{0: 123}
-		l := DefaultLocal(Found{Inspection: i})
+		l := DefaultLocal(Found{Inspection: i}, 0)
 		if l.Bits != 0 || l.Context != 0 || l.IdleTimeout != DefaultIdleTimeout {
 			t.Fatalf("defaults: %+v", l)
 		}
@@ -219,5 +220,29 @@ func TestSpeechDefaultsAndEstimates(t *testing.T) {
 		if context, bytes := i.Estimate(l, 100); context != 0 || bytes != 123 {
 			t.Fatalf("estimated %d tokens, %d bytes", context, bytes)
 		}
+	}
+}
+
+func TestHubSnapshotRechecksLinkedBlobs(t *testing.T) {
+	repo := t.TempDir()
+	blob := filepath.Join(repo, "blobs", "weights")
+	dir := filepath.Join(repo, "snapshots", "revision")
+	for _, path := range []string{dir, filepath.Dir(blob)} {
+		if err := os.MkdirAll(path, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(dir, "config.json"), []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("../../blobs/weights", filepath.Join(dir, "model.safetensors")); err != nil {
+		t.Skip(err)
+	}
+	missing, _ := folderSignature(dir)
+	if err := os.WriteFile(blob, []byte("weights"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if complete, _ := folderSignature(dir); missing == complete {
+		t.Fatal("missing Hub blob was restored without triggering discovery")
 	}
 }

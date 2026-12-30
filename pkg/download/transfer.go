@@ -7,10 +7,14 @@ import (
 	"fmt"
 	"hash"
 	"io"
+	"log/slog"
 	"net/http"
 	"os"
 	"path/filepath"
-	"strings"
+	"strconv"
+	"time"
+
+	"golang.org/x/sync/errgroup"
 )
 
 func (m *Manager) install(ctx context.Context, s snapshot) error {
@@ -30,6 +34,9 @@ func (m *Manager) install(ctx context.Context, s snapshot) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	if !s.matches(stage) {
+		return errors.New("unexpected files in the partial download folder")
+	}
 	if err := m.checkDestination(s.id()); err != nil {
 		return err
 	}
@@ -44,73 +51,220 @@ func (m *Manager) stage(ctx context.Context, s snapshot, stage string) error {
 	}
 	defer root.Close()
 
+	if !m.hub.offline {
+		_ = os.MkdirAll(m.hub.dir, 0o755)
+	}
+	hub, err := os.OpenRoot(m.hub.dir)
+	if err == nil {
+		defer hub.Close()
+	} else if !m.hub.offline {
+		slog.Warn("Hugging Face cache unavailable", "error", err)
+	}
+
+	g, ctx := errgroup.WithContext(ctx)
+	g.SetLimit(4)
 	for _, f := range s.files {
-		if err := ctx.Err(); err != nil {
-			return err
+		if ctx.Err() != nil {
+			break
 		}
-		if err := m.fetch(ctx, root, f, s.fileURL(m.baseURL, f.path)); err != nil {
-			return fmt.Errorf("%s: %w", f.path, err)
-		}
+		g.Go(func() error {
+			if err := m.fetch(ctx, s, f, root, hub); err != nil {
+				return fmt.Errorf("%s: %w", f.path, err)
+			}
+			// A read-only cache should not prevent a verified local install.
+			if hub != nil {
+				if err := m.publish(ctx, s, f, root, hub); err != nil && ctx.Err() == nil {
+					slog.Warn("Could not populate Hugging Face cache", "file", f.path, "error", err)
+				}
+			}
+			return ctx.Err()
+		})
+	}
+	return g.Wait()
+}
+
+var errChecksum = errors.New("SHA-256 mismatch")
+
+func verify(ctx context.Context, root *os.Root, name string, f file) error {
+	in, err := root.Open(name)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	h := sha256.New()
+	n, err := io.Copy(h, contextReader{ctx, io.LimitReader(in, f.size+1)})
+	if err != nil {
+		return err
+	}
+	if n != f.size || fmt.Sprintf("%x", h.Sum(nil)) != f.sha {
+		return errChecksum
 	}
 	return nil
 }
 
-func (s snapshot) fileURL(baseURL, name string) string {
-	// Chatterbox ships its Perth watermark separately from the HF snapshot.
-	// Pin the same revision as wingman-engine and verify it like every shard.
-	if s.repo == "ResembleAI/chatterbox-turbo" && name == "perth_net_250000.pth.tar" {
-		return "https://raw.githubusercontent.com/resemble-ai/Perth/ff1c8ac55a976971245cdd53c18d6131ca00d993/src/perth/perth_net/pretrained/implicit/" + name
+func (m *Manager) fetch(ctx context.Context, s snapshot, f file, root, hub *os.Root) error {
+	if err := ctx.Err(); err != nil {
+		return err
 	}
-	return baseURL + "/" + s.repo + "/resolve/" + s.revision + "/" + name
-}
-
-func (m *Manager) fetch(ctx context.Context, root *os.Root, f file, target string) (err error) {
 	name := filepath.FromSlash(f.name)
 	if err := root.MkdirAll(filepath.Dir(name), 0o755); err != nil {
 		return err
 	}
-	if info, err := root.Lstat(name); err == nil && !info.Mode().IsRegular() {
-		return errors.New("invalid partial file")
+	st, err := root.Lstat(name)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
 	}
-	out, err := root.OpenFile(name, os.O_CREATE|os.O_RDWR, 0o600)
+	if st != nil {
+		if !st.Mode().IsRegular() {
+			return errors.New("invalid partial file")
+		}
+		// A complete staged file may already be hard-linked into the Hub.
+		// Never truncate or open it for writing, even if verification fails.
+		if st.Size() >= f.size {
+			if err := verify(ctx, root, name, f); !errors.Is(err, errChecksum) {
+				return err
+			}
+			if err := root.Remove(name); err != nil {
+				return err
+			}
+			st = nil
+		}
+	}
+	// Preserve any partial network transfer until the staged cache file
+	// passes verification. A crash may have left a copy in progress.
+	fromCache := f.pendingCache()
+	if pending, err := root.Lstat(fromCache); err == nil {
+		if !pending.Mode().IsRegular() {
+			return errors.New("invalid pending cache file")
+		}
+		if pending.Size() == f.size {
+			if err := verify(ctx, root, fromCache, f); err == nil {
+				return root.Rename(fromCache, name)
+			} else if !errors.Is(err, errChecksum) {
+				return err
+			}
+		}
+		if err := root.Remove(fromCache); err != nil {
+			return err
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	if cached := s.cached(hub, f); cached != "" {
+		err := linkOrCopy(ctx, hub, cached, root, fromCache, false)
+		if err == nil {
+			err = verify(ctx, root, fromCache, f)
+		}
+		if err == nil {
+			return root.Rename(fromCache, name)
+		}
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if removeErr := root.Remove(fromCache); removeErr != nil && !errors.Is(removeErr, os.ErrNotExist) {
+			return errors.Join(err, removeErr)
+		}
+		if m.hub.offline {
+			return fmt.Errorf("Hugging Face cache: %w", err)
+		}
+		slog.Warn("Could not use Hugging Face cache entry", "file", f.path, "error", err)
+	}
+	if m.hub.offline {
+		return errors.New("missing from the Hugging Face cache and HF_HUB_OFFLINE is set")
+	}
+	target, err := s.fileURL(m.baseURL, f.path)
 	if err != nil {
 		return err
 	}
-	defer func() { err = errors.Join(err, out.Close()) }()
-
-	// Include previously downloaded bytes in the digest. Check cancellation
-	// during this pass too, since a single shard can be tens of gigabytes.
+	out, err := openPartial(root, name, st)
+	if err != nil {
+		return err
+	}
+	// Resume after an app restart. Each retry below keeps this digest and
+	// file position, even for a shard of several dozen gigabytes.
 	digest := sha256.New()
 	offset, err := io.Copy(digest, contextReader{ctx, out})
-	if err != nil {
+	if err == nil {
+		err = m.transfer(ctx, target, out, digest, offset, f.size)
+	}
+	if err = errors.Join(err, out.Close()); err != nil {
 		return err
 	}
-	if offset < f.size {
-		if err := m.transfer(ctx, target, out, digest, offset, f.size); err != nil {
-			return err
-		}
-	}
-	if offset > f.size || !strings.EqualFold(fmt.Sprintf("%x", digest.Sum(nil)), f.sha) {
-		if err := out.Truncate(0); err != nil {
-			return err
-		}
-		return errors.New("SHA-256 mismatch. Retry to download this file again")
+	if fmt.Sprintf("%x", digest.Sum(nil)) != f.sha {
+		return errors.Join(fmt.Errorf("%w. Retry to download this file again", errChecksum), root.Remove(name))
 	}
 	return nil
 }
 
+// Only append to a private, regular file. A previously verified hard link
+// could have been truncated by another program since the last attempt.
+func openPartial(root *os.Root, name string, st os.FileInfo) (*os.File, error) {
+	if st != nil {
+		f, err := root.OpenFile(name, os.O_RDWR, 0)
+		if err != nil {
+			return nil, err
+		}
+		current, err := f.Stat()
+		if err != nil || !os.SameFile(current, st) {
+			f.Close()
+			return nil, errors.New("partial file changed while opening")
+		}
+		private, err := singleLink(f)
+		if err == nil && private {
+			return f, nil
+		}
+		f.Close()
+		if err != nil {
+			return nil, err
+		}
+		if err := root.Remove(name); err != nil {
+			return nil, err
+		}
+	}
+	return root.OpenFile(name, os.O_CREATE|os.O_EXCL|os.O_RDWR, 0o600)
+}
+
 func (m *Manager) transfer(ctx context.Context, target string, out *os.File, digest hash.Hash, offset, size int64) error {
+	for i := 0; ; i++ {
+		delay, err := m.attempt(ctx, target, out, digest, offset, size)
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if err == nil || delay < 0 || i >= 3 {
+			return err
+		}
+		if offset, err = out.Seek(0, io.SeekCurrent); err != nil || offset == size {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(max(delay, 500*time.Millisecond<<i)):
+		}
+	}
+}
+
+// On failure, a nonnegative delay means we can retry the original pinned
+// URL. This also refreshes any short-lived redirect to object storage.
+func (m *Manager) attempt(ctx context.Context, target string, out *os.File, digest hash.Hash, offset, size int64) (time.Duration, error) {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
 	if err != nil {
-		return err
+		return -1, err
 	}
+	m.hub.authorize(req)
 	req.Header.Set("Accept-Encoding", "identity")
 	if offset > 0 {
 		req.Header.Set("Range", fmt.Sprintf("bytes=%d-", offset))
 	}
+	// Time out a stalled connection, not an entire multi-GB transfer.
+	timer := time.AfterFunc(m.hub.timeout, cancel)
+	defer timer.Stop()
 	resp, err := m.client.Do(req)
 	if err != nil {
-		return err
+		// A url.Error can include the signed URL of the redirected request.
+		return 0, fmt.Errorf("could not connect to %s", req.URL.Hostname())
 	}
 	defer resp.Body.Close()
 
@@ -118,34 +272,50 @@ func (m *Manager) transfer(ctx context.Context, target string, out *os.File, dig
 	case http.StatusPartialContent:
 		want := fmt.Sprintf("bytes %d-%d/%d", offset, size-1, size)
 		if resp.Header.Get("Content-Range") != want || (resp.ContentLength >= 0 && resp.ContentLength != size-offset) {
-			return errors.New("unexpected download range")
+			return -1, errors.New("unexpected download range")
 		}
 	case http.StatusOK:
 		if resp.ContentLength >= 0 && resp.ContentLength != size {
-			return errors.New("unexpected download size")
+			return -1, errors.New("unexpected download size")
 		}
 		if offset > 0 {
 			// The host ignored the range. Never append a full response.
 			if err := out.Truncate(0); err != nil {
-				return err
+				return -1, err
 			}
 			if _, err := out.Seek(0, io.SeekStart); err != nil {
-				return err
+				return -1, err
 			}
 			offset = 0
 			digest.Reset()
 		}
+	case http.StatusUnauthorized, http.StatusForbidden:
+		return -1, fmt.Errorf("access denied (HTTP %d). Check model access and HF_TOKEN", resp.StatusCode)
 	default:
-		return fmt.Errorf("%s returned %s", req.URL.Hostname(), resp.Status)
+		delay := time.Duration(-1)
+		if resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode == http.StatusRequestTimeout || resp.StatusCode >= 500 {
+			seconds, _ := strconv.Atoi(resp.Header.Get("Retry-After"))
+			delay = time.Duration(min(max(seconds, 0), 60)) * time.Second
+		}
+		return delay, fmt.Errorf("%s returned HTTP %d", req.URL.Hostname(), resp.StatusCode)
 	}
-	n, err := io.Copy(io.MultiWriter(out, digest), io.LimitReader(resp.Body, size-offset))
-	if err != nil {
-		return err
+
+	dst := io.MultiWriter(out, digest)
+	buf := make([]byte, 256<<10)
+	for offset < size {
+		timer.Reset(m.hub.timeout)
+		n, readErr := resp.Body.Read(buf[:min(int64(len(buf)), size-offset)])
+		if n > 0 {
+			if _, err := dst.Write(buf[:n]); err != nil {
+				return -1, err
+			}
+			offset += int64(n)
+		}
+		if readErr != nil && offset < size {
+			return 0, io.ErrUnexpectedEOF
+		}
 	}
-	if n != size-offset {
-		return io.ErrUnexpectedEOF
-	}
-	return nil
+	return 0, nil
 }
 
 type contextReader struct {

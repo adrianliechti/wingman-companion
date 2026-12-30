@@ -1,4 +1,5 @@
 import type { Inspection, LocalOptions, PackageJob, PackRequest } from './api';
+import { sourceOnly } from './format.ts';
 
 export type Preset = 'mixed' | 'balanced' | 'compact' | 'int8' | 'source' | 'auto';
 
@@ -56,6 +57,10 @@ export function storedLayout(model: Inspection) {
 
 // Settings can survive a manual replacement of the model folder.
 export function runtimeOptions(model: Inspection, options: LocalOptions): LocalOptions {
+  if (sourceOnly(model)) {
+    const { path, model: id, backend, idle_timeout } = options;
+    return { path, model: id, architecture: model.architecture, backend, idle_timeout, bits: 0 };
+  }
   const result = { ...options };
   if (model.package || model.modelopt_nvfp4) {
     result.bits = 0;
@@ -64,6 +69,6 @@ export function runtimeOptions(model: Inspection, options: LocalOptions): LocalO
   }
   if (!model.predictor || result.backend === 'cpu') delete result.mtp;
   if (!model.routed || result.backend === 'cpu') delete result.expert_cache_mib;
-  if (result.backend === 'cpu' || model.package || model.modelopt_nvfp4) delete result.assistant;
+  if (result.backend === 'cpu' || model.package || model.modelopt_nvfp4 || !model.assistant) delete result.assistant;
   return result;
 }

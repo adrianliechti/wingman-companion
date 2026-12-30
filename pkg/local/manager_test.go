@@ -14,6 +14,7 @@ import (
 )
 
 type fakeEngine struct {
+	*engine.Engine
 	dir    string
 	opts   engine.Options
 	closed atomic.Bool
@@ -387,7 +388,7 @@ func TestRendererSharesMemoryBudgetAndReleasesOnCancel(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer m.Close(t.Context())
 	defer cancel()
-	m.Sync(1<<30, []Config{{Model: "chat", MemoryBytes: 1 << 30}, {Model: "paint", MemoryBytes: 1 << 30, ImageGeneration: true}})
+	m.Sync(1<<30, []Config{{Model: "chat", MemoryBytes: 1 << 30}, {Model: "paint", MemoryBytes: 1 << 30, Task: "image"}})
 	if _, err := complete(t, m, "chat"); err != nil {
 		t.Fatal(err)
 	}

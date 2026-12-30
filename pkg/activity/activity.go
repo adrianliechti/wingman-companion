@@ -487,3 +487,13 @@ func (r *renderer) Render(ctx context.Context, prompt string, opts *provider.Ren
 func ms(d time.Duration) float64 {
 	return float64(d.Microseconds()) / 1000
 }
+
+// RecordInput attributes a non-generative request to the selected model,
+// including requests that omitted the model ID.
+func (h *Hub) RecordInput(ctx context.Context, model, providerName string, tokens int) {
+	if rec := fromContext(ctx); rec != nil {
+		h.update(rec, func(r *Record) {
+			r.Model, r.Provider, r.InputTokens = model, providerName, tokens
+		})
+	}
+}

@@ -1,13 +1,10 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Download, Square, Volume2, X } from 'lucide-react';
 import { api, type GatewayModel } from '../api';
-import { modelChoice, modelName, modelOptions } from '../models';
+import { modelChoice, modelName, modelOptions, selectedVoice, voiceOptions } from '../models';
 import type { UserPreferences } from '../preferences';
 import { sameModel } from '../quickEntry';
 import { Dialog, ErrorText, Field, IconButton, Select, Spinner } from './ui';
-
-// The gateway maps these voice names to the corresponding Gemini voices.
-const voices = ['alloy', 'ash', 'ballad', 'coral', 'echo', 'fable', 'nova', 'onyx', 'sage', 'shimmer', 'verse', 'marin', 'cedar'];
 
 export function useSpeechModels(models: GatewayModel[], { values, save }: UserPreferences) {
   const transcribers = models.filter((m) => m.type === 'transcriber');
@@ -22,22 +19,22 @@ export function useSpeechModels(models: GatewayModel[], { values, save }: UserPr
     transcribers, synthesizers,
     transcriber: preferred(transcribers, values.transcriber),
     synthesizer: preferred(synthesizers, values.synthesizer),
-    voice: values.voice && voices.includes(values.voice) ? values.voice : 'alloy',
+    voice: (model?: GatewayModel) => selectedVoice(model, values),
     setInput: (id: string) => select('transcriber', id),
     setOutput: (id: string) => select('synthesizer', id),
-    setVoice: (voice: string) => save({ voice }),
+    setVoice: (model: GatewayModel, voice: string) => save(model.kind === 'local' ? { local_voice: voice } : { voice }),
   };
 }
 
 export type SpeechModels = ReturnType<typeof useSpeechModels>;
 
-export function VoiceSelect({ speech }: { speech: SpeechModels }) {
+export function VoiceSelect({ speech, model }: { speech: SpeechModels; model: GatewayModel }) {
   return (
     <Select
       label="Voice"
-      value={speech.voice}
-      onChange={speech.setVoice}
-      options={voices.map((value) => ({ value, label: value[0].toUpperCase() + value.slice(1) }))}
+      value={speech.voice(model) ?? ''}
+      onChange={(voice) => speech.setVoice(model, voice)}
+      options={voiceOptions(model)}
     />
   );
 }
@@ -65,7 +62,9 @@ export function SpeechSettings({ speech, onClose }: { speech: SpeechModels; onCl
             <Select label="Read aloud" value={synthesizer.id} options={modelOptions(speech.synthesizers)} onChange={speech.setOutput} />
           </Field>
         )}
-        {synthesizer?.kind === 'remote' && <Field label="Voice"><VoiceSelect speech={speech} /></Field>}
+        {synthesizer && speech.voice(synthesizer) && (
+          <Field label="Voice"><VoiceSelect speech={speech} model={synthesizer} /></Field>
+        )}
       </div>
     </Dialog>
   );
@@ -78,7 +77,7 @@ interface Output {
 }
 
 /** One player per window. Starting another request stops the previous one. */
-export function useSpeechOutput(model: GatewayModel | undefined, voice: string) {
+export function useSpeechOutput(model: GatewayModel | undefined, voice?: string) {
   const [output, setOutput] = useState<Output>();
   const pending = useRef<AbortController | null>(null);
   const stop = useCallback(() => {
@@ -95,7 +94,7 @@ export function useSpeechOutput(model: GatewayModel | undefined, voice: string) 
     pending.current = job;
     setOutput({ id });
     try {
-      const audio = await api.synthesize(model.id, text, model.kind === 'remote' ? voice : undefined, job.signal);
+      const audio = await api.synthesize(model.id, text, voice, job.signal);
       if (!job.signal.aborted) setOutput({ id, audio });
     } catch (e) {
       if (!job.signal.aborted) setOutput({ id, error: (e as Error).message });

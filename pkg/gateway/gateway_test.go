@@ -23,7 +23,7 @@ import (
 	engine "github.com/adrianliechti/wingman-engine"
 )
 
-type fakeEngine struct{}
+type fakeEngine struct{ *engine.Engine }
 
 func (fakeEngine) Generate(ctx context.Context, r engine.Request) iter.Seq2[engine.Chunk, error] {
 	return func(yield func(engine.Chunk, error) bool) {

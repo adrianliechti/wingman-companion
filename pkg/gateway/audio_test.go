@@ -20,7 +20,7 @@ func (fakeEngine) Synthesize(_ context.Context, req engine.SpeechRequest) (engin
 	if req.Input == "fail" {
 		return engine.SpeechResult{}, errors.New("internal path /private/model")
 	}
-	return engine.SpeechResult{Samples: make([]float32, 24000), SampleRate: 24000, Watermarked: true}, nil
+	return engine.SpeechResult{Samples: make([]float32, 24000), SampleRate: 24000}, nil
 }
 
 func (fakeEngine) Transcribe(_ context.Context, req engine.TranscribeRequest) (engine.Transcription, error) {
@@ -42,7 +42,7 @@ func TestLocalAudioEndpoints(t *testing.T) {
 	// A saved model ID can differ from the directory and give no hint of
 	// the task. Only the inspection should determine the API.
 	found := []local.Found{
-		{Name: "Speaker", Inspection: local.Inspection{Supported: true, Path: "/models/tiny", SuggestedModel: "speaker", SpeechGeneration: true}},
+		{Name: "Speaker", Inspection: local.Inspection{Supported: true, Path: "/models/tiny", SuggestedModel: "speaker", SpeechGeneration: true, Voices: []string{"casual_male", "de_female"}}},
 		{Name: "Listener", Inspection: local.Inspection{Supported: true, Path: "/models/Listener", SuggestedModel: "listener", Transcription: true}},
 	}
 	if err := g.ApplyWithDiscovered(s, found); err != nil {
@@ -120,7 +120,7 @@ func TestLocalAudioEndpoints(t *testing.T) {
 	}
 
 	// A partial copy loses its capabilities even if a saved override remains.
-	found[0].Inspection = local.Inspection{Path: "/models/tiny", Architecture: "chatterbox_turbo", Reason: "missing weights"}
+	found[0].Inspection = local.Inspection{Path: "/models/tiny", Architecture: "voxtral_tts", Reason: "missing weights"}
 	if err := g.ApplyWithDiscovered(s, found); err != nil {
 		t.Fatal(err)
 	}

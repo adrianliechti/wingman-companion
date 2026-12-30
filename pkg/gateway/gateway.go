@@ -18,17 +18,18 @@ import (
 	"github.com/adrianliechti/wingman-companion/pkg/activity"
 	"github.com/adrianliechti/wingman-companion/pkg/local"
 	"github.com/adrianliechti/wingman-companion/pkg/settings"
-	engine "github.com/adrianliechti/wingman-engine"
 	"github.com/adrianliechti/wingman/config"
 	"github.com/adrianliechti/wingman/server"
 )
 
 type Model struct {
-	ID       string `json:"id"`
-	Type     string `json:"type"`
-	Provider string `json:"provider"`
-	Kind     string `json:"kind"` // local or remote
-	Vision   bool   `json:"vision,omitempty"`
+	ID                     string   `json:"id"`
+	Type                   string   `json:"type"`
+	Provider               string   `json:"provider"`
+	Kind                   string   `json:"kind"` // local or remote
+	Vision                 bool     `json:"vision,omitempty"`
+	Voices                 []string `json:"voices,omitempty"`
+	StreamingTranscription bool     `json:"streaming_transcription,omitempty"`
 }
 
 type Status struct {
@@ -92,6 +93,9 @@ func (g *Gateway) Status() Status {
 	defer g.mu.Unlock()
 	s := g.status
 	s.Models = append([]Model(nil), s.Models...)
+	for i := range s.Models {
+		s.Models[i].Voices = append([]string(nil), s.Models[i].Voices...)
+	}
 	return s
 }
 
@@ -161,47 +165,9 @@ func (g *Gateway) ApplyWithDiscovered(s settings.Settings, found []local.Found) 
 			} else {
 				report, _ = local.Inspect(l.Path)
 			}
-			// A saved override can outlive its checkpoint. An incomplete
-			// speech model has no capabilities and must not become a chat model.
-			if report.IncompleteSpeech(l.Architecture) {
-				continue
+			if !report.Unavailable(l.Architecture) {
+				locals = append(locals, report.Runtime(l, linkTarget, budget))
 			}
-			// A folder may now hold a package in place of its source.
-			// Never apply an old quantization override to fixed weights.
-			if report.FixedWeights() {
-				l.Bits, l.ExpertBits, l.ExpertGroupSize = 0, 0, 0
-				l.Assistant = ""
-				l.MTP = l.MTP && report.Predictor
-			}
-			if report == nil || !report.Routed || l.Backend == "cpu" {
-				l.ExpertCacheMiB = 0
-			}
-			context, memory := report.Estimate(l, budget)
-			locals = append(locals, local.Config{
-				Model:            l.Model,
-				Path:             l.Path,
-				LinkTarget:       linkTarget,
-				WeightLayout:     report.WeightLayout(),
-				MemoryBytes:      memory,
-				Vision:           report != nil && report.Vision,
-				ImageGeneration:  report != nil && report.ImageGeneration,
-				SpeechGeneration: report != nil && report.SpeechGeneration,
-				Transcription:    report != nil && report.Transcription,
-				Watermark:        report != nil && report.Watermark,
-				Options: engine.Options{
-					Backend:          l.Backend,
-					Bits:             l.Bits,
-					ExpertBits:       l.ExpertBits,
-					ExpertGroupSize:  l.ExpertGroupSize,
-					ExpertCacheBytes: l.ExpertCacheMiB << 20,
-					KVBits:           l.KVBits,
-					Context:          context,
-					MTP:              l.MTP,
-					DFlash2:          l.Assistant,
-				},
-				IdleTimeout: time.Duration(l.IdleTimeout) * time.Second,
-				AutoContext: func() int { return local.AutoContext(l, budget) },
-			})
 			continue
 		}
 
@@ -251,20 +217,32 @@ func (g *Gateway) ApplyWithDiscovered(s settings.Settings, found []local.Found) 
 			continue
 		}
 		t := config.ModelTypeCompleter
-		switch {
-		case l.ImageGeneration:
+		switch l.Task {
+		case "image":
 			t = config.ModelTypeRenderer
 			cfg.RegisterRenderer(l.Model, g.hub.Renderer(l.Model, "Local", m))
-		case l.SpeechGeneration:
+		case "speech":
 			t = config.ModelTypeSynthesizer
 			cfg.RegisterSynthesizer(l.Model, g.hub.Synthesizer(l.Model, "Local", m))
-		case l.Transcription:
+		case "transcribe":
 			t = config.ModelTypeTranscriber
 			cfg.RegisterTranscriber(l.Model, g.hub.Transcriber(l.Model, "Local", m))
-		default:
+			if l.StreamingTranscription {
+				cfg.RegisterRealtime(l.Model, g.hub.Realtime(l.Model, "Local", m))
+			}
+		case "embed":
+			t = config.ModelTypeEmbedder
+			cfg.RegisterEmbedder(l.Model, &encoder{m, g.hub})
+		case "rerank":
+			t = config.ModelTypeReranker
+			cfg.RegisterReranker(l.Model, &encoder{m, g.hub})
+		case "decide":
+			t = config.ModelTypeDecider
+			cfg.RegisterDecider(l.Model, &encoder{m, g.hub})
+		case "generate":
 			cfg.RegisterCompleter(l.Model, g.hub.Completer(l.Model, "Local", m))
 		}
-		models = append(models, Model{ID: l.Model, Type: string(t), Provider: "Local", Kind: "local", Vision: l.Vision})
+		models = append(models, Model{ID: l.Model, Type: string(t), Provider: "Local", Kind: "local", Vision: l.Vision, Voices: l.Voices, StreamingTranscription: l.StreamingTranscription})
 	}
 
 	srv, err := server.New(cfg)
@@ -275,6 +253,7 @@ func (g *Gateway) ApplyWithDiscovered(s settings.Settings, found []local.Found) 
 		return err
 	}
 
+	attachEncoderInputs(srv, locals)
 	g.handler.Store(&handler{
 		Handler:         g.hub.Middleware(srv),
 		defaultRealtime: defaultRealtimeID,
