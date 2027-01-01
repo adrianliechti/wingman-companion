@@ -7,8 +7,8 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/adrianliechti/wingman-companion/pkg/download"
 	"github.com/adrianliechti/wingman-companion/pkg/settings"
+	"github.com/adrianliechti/wingman-engine/pkg/download"
 )
 
 func TestRemoveDownloadRejectsPathsAndForeignFolders(t *testing.T) {

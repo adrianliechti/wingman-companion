@@ -450,7 +450,7 @@ CUDA or when the original layout is tight at 32K. On Metal, Qwen 4
 can use 8-bit KV and larger expert groups to fit a longer context.
 Packages and NVIDIA releases retain their stored weights.
 
-**Muse Glimmer 1.5** has an optional [DFlash-2 assistant](https://github.com/adrianliechti/wingman-engine/blob/8d1c2d58ba63c5703b97400e403d9f61650d7442/docs/models/muse-glimmer-1.5.md).
+**Muse Glimmer 1.5** has an optional [DFlash-2 assistant](https://github.com/adrianliechti/wingman-engine/blob/d3699236858834942f9511dfec19ebe320a93fc3/docs/models/muse-glimmer-1.5.md).
 Choose **INT4** or **NVFP4** in **Installed** and install that version’s helper
 under **Faster generation**. The [assistant](https://huggingface.co/docs/transformers/model_doc/muse_glimmer_assistant)
 uses intermediate results from Muse to propose several tokens in parallel.
@@ -549,7 +549,7 @@ and cloud accounts. To restore one, remove that field and restart Wingman.
 | `pkg/gateway` | builds the Wingman configuration and serves it, swapping it live on changes |
 | `pkg/activity` | request log, token usage, daily usage file and the live event feed |
 | `pkg/catalog` | filters the account's models by family and release |
-| `pkg/download` | resumable downloads and pinned manifests from wingman-engine |
+| [`wingman-engine/pkg/download`](https://github.com/adrianliechti/wingman-engine/tree/d3699236858834942f9511dfec19ebe320a93fc3/pkg/download) | pinned model catalog, resumable downloads and Hugging Face cache |
 | `pkg/server` | the UI's API (`/api/...`, server-sent events) |
 | `src/` | React UI (Vite, Tailwind) |
 

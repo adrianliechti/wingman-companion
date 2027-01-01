@@ -13,11 +13,11 @@ import (
 	"time"
 
 	"github.com/adrianliechti/wingman-companion/pkg/activity"
-	"github.com/adrianliechti/wingman-companion/pkg/download"
 	"github.com/adrianliechti/wingman-companion/pkg/gateway"
 	"github.com/adrianliechti/wingman-companion/pkg/local"
 	"github.com/adrianliechti/wingman-companion/pkg/server"
 	"github.com/adrianliechti/wingman-companion/pkg/settings"
+	"github.com/adrianliechti/wingman-engine/pkg/download"
 )
 
 type Options struct {

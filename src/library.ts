@@ -88,6 +88,9 @@ export function families(downloads: DownloadModel[], discovered: DiscoveredList 
     const download = catalog.get(id);
     if (download?.task === 'assistant') continue;
     const found = folders.get(id);
+    // Discover offers chat releases. The engine also lists base checkpoints
+    // for raw prompts. Keep local folders and partial transfers accessible.
+    if (!found && download?.state === 'available' && download.task === 'generate' && !Object.hasOwn(releases, id)) continue;
     const provider = found?.provider ? settings.get(found.provider) : undefined;
     const options = provider?.local && found ? runtimeOptions(found, provider.local) : found?.defaults;
     const [name, label] = download && Object.hasOwn(releases, id) ? releases[id] : [options?.model || id];

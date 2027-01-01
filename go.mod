@@ -5,11 +5,10 @@ go 1.27.5
 require (
 	github.com/adrianliechti/go-shell v0.1.13-0.20261230105705-dcf0fdbcb89f
 	github.com/adrianliechti/wingman v0.0.0-20261226200146-00d403ce0563
-	github.com/adrianliechti/wingman-engine v0.0.0-20261230153550-8d1c2d58ba63
-	github.com/adrianliechti/wingman-engine/server v0.0.0-20261230153550-8d1c2d58ba63
+	github.com/adrianliechti/wingman-engine v0.0.0-20270101125855-d36992368588
+	github.com/adrianliechti/wingman-engine/server v0.0.0-20270101125855-d36992368588
 	github.com/go-chi/chi/v5 v5.5.0
 	github.com/gorilla/websocket v1.5.4-0.20250319132907-e064f32e3674
-	golang.org/x/sync v0.25.0
 	golang.org/x/sys v0.51.0
 )
 
@@ -116,6 +115,7 @@ require (
 	golang.org/x/image v0.49.0 // indirect
 	golang.org/x/net v0.65.0 // indirect
 	golang.org/x/oauth2 v0.38.0 // indirect
+	golang.org/x/sync v0.25.0 // indirect
 	golang.org/x/text v0.45.0 // indirect
 	golang.org/x/time v0.16.0 // indirect
 	google.golang.org/api v0.319.0 // indirect

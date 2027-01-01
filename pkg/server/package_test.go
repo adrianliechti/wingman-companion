@@ -10,9 +10,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/adrianliechti/wingman-companion/pkg/download"
 	"github.com/adrianliechti/wingman-companion/pkg/settings"
 	engine "github.com/adrianliechti/wingman-engine"
+	"github.com/adrianliechti/wingman-engine/pkg/download"
 )
 
 const packageRoute = "/api/local/package"

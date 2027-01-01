@@ -22,10 +22,10 @@ github.com/adrianliechti/go-shell v0.1.13-0.20261230105705-dcf0fdbcb89f h1:IMMhD
 github.com/adrianliechti/go-shell v0.1.13-0.20261230105705-dcf0fdbcb89f/go.mod h1:S3kSSQpozLZJR+dsS8ceVEgr4vXWTLG1+5PXPrUz8YU=
 github.com/adrianliechti/wingman v0.0.0-20261226200146-00d403ce0563 h1:Si4JIRd7k/HtqwoduuKgtAYGNTz1n/FDH9wOk3BgZdA=
 github.com/adrianliechti/wingman v0.0.0-20261226200146-00d403ce0563/go.mod h1:u5tAoNt+HRx4OMvZ6cZQf+xDEij6XrK6uKmysO/8jek=
-github.com/adrianliechti/wingman-engine v0.0.0-20261230153550-8d1c2d58ba63 h1:9T9Xtn4A4U0dfPYPgRDGf8XNNCZQQKxA8Ia5XzVR3pw=
-github.com/adrianliechti/wingman-engine v0.0.0-20261230153550-8d1c2d58ba63/go.mod h1:JzDEgaZeFTURvI1bLaqVhGxoqcIh6JkxRJv5RMY3eNM=
-github.com/adrianliechti/wingman-engine/server v0.0.0-20261230153550-8d1c2d58ba63 h1:9Mag5iv2cS3hD/LFww9leYhTBe/2dHSYjJSlKhCTysA=
-github.com/adrianliechti/wingman-engine/server v0.0.0-20261230153550-8d1c2d58ba63/go.mod h1:rbuC3Er1l0BzQhlcvbRTyppHLPbV8gGM3JfF3k9hkQM=
+github.com/adrianliechti/wingman-engine v0.0.0-20270101125855-d36992368588 h1:wHr4PJ8GV7iqLvmBLa8/saRL6lfoGr6aj9KlDouL/OE=
+github.com/adrianliechti/wingman-engine v0.0.0-20270101125855-d36992368588/go.mod h1:JzDEgaZeFTURvI1bLaqVhGxoqcIh6JkxRJv5RMY3eNM=
+github.com/adrianliechti/wingman-engine/server v0.0.0-20270101125855-d36992368588 h1:iXXU+En86eYEZMyDR1wJbXR2BJnw44YKbZbKk49G/9o=
+github.com/adrianliechti/wingman-engine/server v0.0.0-20270101125855-d36992368588/go.mod h1:rbuC3Er1l0BzQhlcvbRTyppHLPbV8gGM3JfF3k9hkQM=
 github.com/agnivade/levenshtein v1.2.2 h1:fI8RgiztYX1Nn5pBHHqQ9EMCCklhrmXqPRIedFmx5M4=
 github.com/agnivade/levenshtein v1.2.2/go.mod h1:QVVI16kDrtSuwcpd0p1+xMC6Z/VfhtCyDIjcwga4/DU=
 github.com/anthropics/anthropic-sdk-go/v2 v2.27.0 h1:rLufG84cyu/iwXsJgTQpaVil9bqGQLSLzMv9ipPKeUk=

@@ -30,6 +30,16 @@ test('a family appears once and each precision keeps its own assistant and API s
   assert.equal(versionFor(list[0], int4).helper.state, 'blocked');
 });
 
+test('Discover offers Gemma chat variants while base model folders stay accessible', () => {
+  const base = 'gemma-4-26B-A4B';
+  const downloads = [model(base), model(base + '-it'), model('gemma-4-31B')];
+  assert.deepEqual(sections(families(downloads, undefined, []), 'Discover'), ['Gemma 4']);
+  const list = families(downloads, { models: [folder(base)] }, []);
+  assert.deepEqual(sections(list, 'Installed'), [base.toLowerCase()]);
+  const [paused] = families([model(base, 'paused')], undefined, []);
+  assert.equal(versionFor(paused).id, base);
+});
+
 test('the cache and transfer groups select the relevant variant and preserve partial downloads', () => {
   const list = families([
     model(int4), model(fp4, 'paused', { bytes: 40, cached_bytes: 60 }), model(vox, 'available', { task: 'transcribe' }),
